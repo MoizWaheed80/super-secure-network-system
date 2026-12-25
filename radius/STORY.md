@@ -43,3 +43,15 @@ Folder: `website-reader/`
 - The first Home screen had too many red, yellow and green numbers and an empty header. Both were fixed before the other screens were done.
 
 Only the last demo is saved here. Folder: `demo/`
+
+## Step 4: the first server (25 December 2026, 23:28, to 26 December, 02:03)
+
+**Why:** a demo cannot let customers online. The MikroTik router asks a RADIUS server "may this person connect?", so we needed our own.
+
+**What we made:** a server with FreeRADIUS and PostgreSQL. It checks the login, sets the speed, stops the internet when the plan ends, saves the usage, and can disconnect someone. Then came a real panel with a sign-in, bills, payments and managers.
+
+**Our main rule:** the running system must not be touched while we build. All tests ran on a practice MikroTik in a closed network.
+
+**Problem:** on a slower PC the practice stopped at step 4 of 5. Our script typed commands faster than the practice router could take them. We fixed it and tested it on a slowed-down machine.
+
+**Result:** all 8 practice checks passed at 02:03. The files were replaced later, so they are not in this repository.
