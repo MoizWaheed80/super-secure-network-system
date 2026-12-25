@@ -27,3 +27,19 @@ Folder: `website-reader/`
 **Problem it fixed:** a few usernames were left in the first report. They were not used anywhere, and we closed the gap.
 
 **Result:** the first reader had already read 94 pages, so this one was not needed for a second run.
+
+## Step 3: a demo panel with made-up customers (25 December 2026, 21:08 to 23:51)
+
+**What we made:** a panel that runs in the browser, for computer and phone, with 186 made-up customers. It is not connected to anything.
+
+**How it changed that evening**
+1. The first demo covered the same work as our current panel.
+2. We took out Cards System and Groups, because we don't need them.
+3. We gave it its own look, like an app on the phone.
+4. We changed the look again to match our Super Secure app: one blue, easier words, our logo.
+
+**Problems**
+- Some pages could not be read, so they were made from their names only.
+- The first Home screen had too many red, yellow and green numbers and an empty header. Both were fixed before the other screens were done.
+
+Only the last demo is saved here. Folder: `demo/`
