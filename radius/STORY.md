@@ -55,3 +55,13 @@ Only the last demo is saved here. Folder: `demo/`
 **Problem:** on a slower PC the practice stopped at step 4 of 5. Our script typed commands faster than the practice router could take them. We fixed it and tested it on a slowed-down machine.
 
 **Result:** all 8 practice checks passed at 02:03. The files were replaced later, so they are not in this repository.
+
+## Version 1: a server that is always on (26 December 2026, 02:47)
+
+**What we made:** our server in its own small virtual machine on a Windows PC, which starts by itself with Windows. It can also bring in customers from an Excel file.
+
+**Problems**
+- The PC went to sleep after 15 minutes, which would stop the server. We turned sleep off.
+- While checking the scripts again we found a fault that would probably have stopped the setup on Windows. So version 1 was never used, and version 2 replaced it.
+
+The files of version 1 were not kept.
