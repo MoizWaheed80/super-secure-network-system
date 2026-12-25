@@ -19,3 +19,11 @@ Good to know:
 - The first version could miss pages that open from buttons instead of normal links.
 
 Folder: `website-reader/`
+
+## Step 2: a better reader (25 December 2026, 21:07)
+
+**What changed:** it also opens menu buttons that are not normal links, blocks more requests that could change something, and hides usernames better.
+
+**Problem it fixed:** a few usernames were left in the first report. They were not used anywhere, and we closed the gap.
+
+**Result:** the first reader had already read 94 pages, so this one was not needed for a second run.

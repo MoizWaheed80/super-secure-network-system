@@ -36,6 +36,8 @@ export function extractPage() {
     all(BUTTON + ',script,style', c).forEach((n) => n.remove());
     cells.push(clean(c.textContent).slice(0, 200));
   }
+  // Grids built without a real table: everything inside a cell is data, buttons included.
+  for (const g of all('[role=gridcell]')) cells.push(clean(g.textContent).slice(0, 200));
   for (const el of all('input,textarea')) {
     if (!['password', 'hidden', 'submit', 'button', 'checkbox', 'radio'].includes(el.type)) cells.push(clean(el.value).slice(0, 200));
   }
@@ -59,7 +61,7 @@ export function extractPage() {
       popup: !!f.closest('.modal,[role=dialog]'), fields: all(inputs, f).map(field),
     })).filter((f) => f.fields.length),
     looseFields: all(inputs).filter((e) => !e.closest('form')).map(field).slice(0, 60),
-    buttons: uniq(all(BUTTON).filter((e) => !e.closest(NAV)).map((e) => clean(e.textContent || e.value || e.title || e.getAttribute('aria-label')).slice(0, 60))).slice(0, 80),
+    buttons: uniq(all(BUTTON).filter((e) => !e.closest(NAV) && !e.closest('[role=gridcell]')).map((e) => clean(e.textContent || e.value || e.title || e.getAttribute('aria-label')).slice(0, 60))).slice(0, 80),
     labels: uniq(all('th,label').map((e) => clean(e.textContent).slice(0, 100))),
     links, values: uniq(cells),
     hasPassword: all('input[type=password]').some((e) => e.offsetParent !== null),

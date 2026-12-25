@@ -7,7 +7,8 @@ You need a computer (Windows or Mac) with Google Chrome or Microsoft Edge, and N
 2. Windows: double-click "Start on Windows.bat". Mac: right-click "Start on Mac.command" and choose Open.
    The first start downloads one small component.
 3. Type the web address. A separate browser window opens. Sign in there yourself, then press Enter in the black window.
-4. Wait while it reads. It opens links but does not press buttons on the page. It leaves out links that look like
+4. Wait while it reads. It opens links and side-menu entries but does not press
+   buttons on the page. It leaves out links that look like
    delete, logout, pay, backup and similar, and stops background requests that might change something.
    These are guesses from the wording, so use a test or view-only account if you have one.
 5. Open any page it missed in the same browser window. It is recorded too. Here you are in control, so saves are real.

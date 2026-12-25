@@ -12,7 +12,7 @@ const rl = readline.createInterface({ input: process.stdin, output: process.stdo
 const ask = async (q) => (await rl.question(q)).trim();
 
 async function openBrowser() {
-  const options = { headless: false, viewport: null, acceptDownloads: false, serviceWorkers: 'block' };
+  const options = { headless: false, viewport: null, acceptDownloads: false, serviceWorkers: 'block', chromiumSandbox: true };
   if (process.env.BROWSER_PATH) return chromium.launchPersistentContext(profile, { ...options, executablePath: process.env.BROWSER_PATH });
   for (const channel of ['chrome', 'msedge']) {
     try { return await chromium.launchPersistentContext(profile, { ...options, channel }); } catch (e) {

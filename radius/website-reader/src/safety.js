@@ -19,6 +19,12 @@ export function words(text) {
     .replace(/\b(log|sign)[\s_-]+(out|off)\b/g, 'logout').split(/[^a-z]+/).filter(Boolean);
 }
 
+/** True when a menu entry's text does not sound like an action. */
+export const isPlainMenuText = (text) => {
+  const w = words(text);
+  return w.length > 0 && w.length <= 5 && !w.some((x) => ACTION_WORDS.has(x) || WRITE_WORDS.has(x));
+};
+
 /** Reason to leave a link alone, or null when it is fine to open. */
 export function linkRisk(url, text = '') {
   const u = new URL(url);
@@ -32,7 +38,11 @@ export function linkRisk(url, text = '') {
 
 /** True when a background request only reads data. Anything unclear is refused. */
 export function isReadRequest({ method, url, body, type }) {
-  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true;
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    if (!['xhr', 'fetch'].includes(type)) return true;
+    const p = words(new URL(url).pathname);
+    return !p.some((x) => ACTION_WORDS.has(x)) || p.some((x) => READ_WORDS.has(x));
+  }
   if (method !== 'POST' || !['xhr', 'fetch'].includes(type)) return false;
   const u = new URL(url);
   const w = words(u.pathname + ' ' + u.search);

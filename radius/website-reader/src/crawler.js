@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { extractPage } from './extract.js';
-import { linkRisk, isReadRequest } from './safety.js';
+import { linkRisk, isReadRequest, isPlainMenuText } from './safety.js';
 import { shape } from './redact.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -46,6 +46,7 @@ export class Crawler {
     await this.context.route('**/*', guard);
     try {
       this.#add({ url: this.page.url(), text: '', nav: true });
+      await this.#exploreMenu();
       while (this.queue.length && this.pages.length < this.maxPages) {
         const next = this.queue.shift();
         if (!next.nav && this.#familyKnown(next.key)) { this.#skip(next.url, next.text, 'same layout as pages already read'); continue; }
@@ -57,6 +58,37 @@ export class Crawler {
     } finally {
       await this.context.unroute('**/*', guard);
       this.auto = false;
+    }
+  }
+
+  /** Opens side-menu entries that are not ordinary links, to find the pages behind them. */
+  async #exploreMenu() {
+    const home = this.page.url();
+    const find = () => {
+      const areas = 'nav,aside,[role=navigation],.sidebar,.main-sidebar,.sidebar-menu,#sidebar,[class*=sidebar],[class*=side-nav],[class*=sidenav]';
+      const seen = new Set();
+      return [...document.querySelectorAll(areas)].flatMap((n) => [...n.querySelectorAll('a,button,li,[role=menuitem]')])
+        .filter((e) => !seen.has(e) && seen.add(e))
+        .filter((e) => { const h = e.tagName === 'A' && e.getAttribute('href'); return !h || h === '#' || /^javascript:/i.test(h); })
+        .filter((e) => !(e.tagName === 'LI' && e.querySelector('a,button,[role=menuitem]')))
+        .filter((e) => e.offsetParent !== null && !e.closest('form') && e.type !== 'submit');
+    };
+    const tried = new Set();
+    for (let i = 0; i < 80; i++) {
+      const texts = await this.page.evaluate(`(${find})().map((e) => (e.textContent || '').replace(/\\s+/g, ' ').trim())`).catch(() => []);
+      const at = texts.findIndex((t) => !tried.has(t) && isPlainMenuText(t));
+      if (at < 0) break;
+      const text = texts[at];
+      tried.add(text);
+      await this.page.evaluate(`(${find})()[${at}]?.click()`).catch(() => {});
+      await sleep(700);
+      const d = await this.#read().catch(() => null);
+      d?.links.forEach((l) => this.#add(l));
+      if (this.page.url() !== home) {
+        this.#add({ url: this.page.url(), text, nav: true });
+        await this.page.goto(home, { waitUntil: 'domcontentloaded' }).catch(() => {});
+        await this.settle();
+      }
     }
   }
 
@@ -125,7 +157,8 @@ export class Crawler {
     fam.set(sig, (fam.get(sig) || 0) + 1);
     this.families.set(familyOf(key), fam);
     for (const l of d.links) this.#add(l);
-    this.log(`  ${n}  ${d.headings[0] || d.title || key}   (${this.queue.length} left)`);
+    const usual = (h) => this.pages.length > 3 && this.pages.filter((p) => p.headings.includes(h)).length > this.pages.length / 2;
+    this.log(`  ${n}  ${d.headings.find((h) => !usual(h)) || item.text || key}   (${this.queue.length} left)`);
   }
 
   #familyKnown(key) { return [...(this.families.get(familyOf(key))?.values() || [])].some((c) => c >= 3); }
