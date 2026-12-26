@@ -476,12 +476,53 @@ def panel_user(db, a):
         if row:
             db.execute('UPDATE panel_users SET password_hash=%s WHERE id=%s', (hash_password(password), row[0]))
         else:
-            db.execute('INSERT INTO panel_users (username, password_hash, role) VALUES (%s,%s,%s)', (name, hash_password(password), 'viewer' if a.viewer else 'admin'))
+            db.execute('INSERT INTO panel_users (username, password_hash, role) VALUES (%s,%s,%s)', (name, hash_password(password), 'staff' if a.viewer else 'admin'))
     else:
         db.execute('UPDATE panel_users SET enabled=%s WHERE id=%s', (a.action == 'enable', row[0]))
     if row:
         db.execute('DELETE FROM panel_sessions WHERE user_id=%s', (row[0],))
     print('Saved.')
+
+
+def apply_changes(db, a):
+    """Gives people who are online what they should have now: a new speed without a cut, or a disconnect when their time, data or hours are over.
+    Runs every minute. Each change is sent once, and only to connections that this server let in."""
+    if not one(db, 'SELECT pg_try_advisory_lock(7718)')[0]:
+        return   # the last run is still busy
+    db.execute("""SELECT o.id, o.username, coalesce(o.login, o.username) AS login, o.session_id, r.nasname, r.secret, r.coa_port, n.*,
+            g.mode AS had_mode, g.rate AS had_rate, g.pool AS had_pool, g.list AS had_list
+        FROM online o JOIN customers c ON c.username = o.username JOIN nas r ON r.nasname = host(o.nas) CROSS JOIN LATERAL plan_now(o.username) n LEFT JOIN session_given g ON g.session_id = o.id
+        ORDER BY o.username, o.started_at""")
+    silent, count = set(), {'speed': 0, 'disconnect': 0, 'refused': 0}
+    for r in db.fetchall():
+        now, had = (r['mode'], r['rate'], r['pool'], r['list']), (r['had_mode'], r['had_rate'], r['had_pool'], r['had_list'])
+        if r['nasname'] in silent or r['allowed'] and now == had:
+            continue
+        who = {'User-Name': r['login'], 'Acct-Session-Id': r['session_id']}
+        target = f"{r['nasname']}:{r['coa_port']}"
+        # A changed address group or list in the profile waits for the next connection. A change because of a rule or an ended profile happens now.
+        cut = not r['allowed'] or had[0] and now[0] != had[0] and (now[2:] != had[2:] or 'ended' in (now[0], had[0]))
+        if not cut and had[0] and now[1] != had[1]:
+            out = radclient(target, 'coa', r['secret'], {**who, 'Mikrotik-Rate-Limit': r['rate']})
+            if 'CoA-ACK' in out:
+                count['speed'] += 1
+            elif 'CoA-NAK' in out:
+                cut = True   # this router cannot change it while connected, so they dial in again
+            else:
+                silent.add(r['nasname']); continue
+        if cut:
+            out = radclient(target, 'disconnect', r['secret'], who)
+            if 'Disconnect-ACK' in out:
+                count['disconnect'] += 1
+            elif 'Disconnect-NAK' in out:
+                count['refused'] += 1
+            else:
+                silent.add(r['nasname'])
+            continue   # their next login gets the new values
+        db.execute("""INSERT INTO session_given VALUES (%s,%s,%s,%s,%s) ON CONFLICT (session_id) DO UPDATE SET mode = excluded.mode, rate = excluded.rate, pool = excluded.pool, list = excluded.list""", (r['id'], *now))
+        db.connection.commit()
+    if a.verbose:
+        table([[k, v] for k, v in count.items()] + [['router did not answer', len(silent)]], ['What', 'How many'])
 
 
 def maintain(db, a):
@@ -521,6 +562,7 @@ def main():
     cmd('test', test, 'try a login here, without the router', O('username'))
     cmd('setting', setting, 'see or change settings', O('key', nargs='?'), O('value', nargs='?'))
     cmd('panel-user', panel_user, 'who may sign in to the web panel', O('action', choices=['list', 'add', 'password', 'enable', 'disable']), O('username', nargs='?'), O('--viewer', action='store_true', help='may look, but not change anything'))
+    cmd('apply', apply_changes, 'give people online their new speed, or end what is over (runs by itself every minute)', O('--verbose', action='store_true'))
     cmd('maintain', maintain, 'tidy up (runs by itself)')
     cmd('backup', backup, 'save a backup now (also runs every night)')
     a = p.parse_args()

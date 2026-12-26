@@ -6,7 +6,9 @@
   let current = '';
   const look = (() => { try { return JSON.parse(localStorage.getItem('sr-look')) || {}; } catch { return {}; } })();
   const patterns = Object.keys(g.ROUTES).filter((k) => k.includes(':')).map((k) => [k.split('--'), g.ROUTES[k]]);
+  const locked = () => node(h`<div class="page"><header class="head"><h1>This page is not for your account</h1></header><div class="empty panel"><p>Ask the main admin if you need it.</p><a class="btn main" href="#home">Go to Home</a></div></div>`);
   function resolve(r) {
+    if (!open(r)) return locked();
     if (g.ROUTES[r] && !r.includes(':')) return g.ROUTES[r]();
     const a = r.split('--');
     for (const [p, fn] of patterns) if (p.length === a.length && p.every((x, i) => x[0] === ':' || x === a[i])) { const out = fn(...a.filter((_, i) => p[i][0] === ':')); if (out) return out; }
@@ -24,14 +26,16 @@
   }
   const owner = () => { const base = current.split('--')[0], alias = base === 'invoice' ? 'invoices' : /^subscribers-(active|expired|offline|today|soon|disabled)$/.test(base) ? 'subscribers' : base; return alias; };
   function mark() { const o = owner(); document.querySelectorAll('#side a[data-r],#dock a[data-r]').forEach((a) => (a.dataset.r.split('--')[0] === o ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'))); side.querySelectorAll('[data-g]').forEach((b) => { const here = !!b.nextElementSibling.querySelector('[aria-current]'); b.classList.toggle('here', here); if (!mini()) { b.setAttribute('aria-expanded', String(here)); b.nextElementSibling.hidden = !here; } }); }
-  const SECTIONS = g.SECTIONS, ORDER = g.MENU.map((_, i) => i);
-  const DOCK = [['home', 'home', 'Home'], ['subscribers', 'users', 'Users'], null, ['invoices', 'wallet', 'Bills']];
+  const SECTIONS = g.SECTIONS, ORDER = g.MENU.map((_, i) => i), open = (r) => { const n = g.NEED[r.split('--')[0]] ?? g.NEED[r]; return !n || S.can(n); };
+  const menu = () => g.MENU.map(([k, ic, to]) => [k, ic, Array.isArray(to) ? to.filter(([r]) => open(r)) : open(to) ? to : null]);
+  const DOCK = () => [['home', 'home', 'Home'], ...(S.can('users.view') ? [['subscribers', 'users', 'Users']] : []), ...(g.App.adds().length ? [null] : []), ...(S.can('bills.view') ? [['invoices', 'wallet', 'Bills']] : [])];
   const by = (id) => document.getElementById(id), mini = () => document.body.classList.contains('mini') && innerWidth >= 860;
   function shell() {
     const m = S.find('managers', S.db.me), opened = new Set([...side.querySelectorAll('[data-g][aria-expanded=true]')].map((b) => b.dataset.g));
-    side.querySelector('nav').innerHTML = String(h`${ORDER.map((i) => { const [key, ic, to] = g.MENU[i], name = say(key), open = opened.has(String(i)); return h`${SECTIONS[i] ? h`<h3>${SECTIONS[i]}</h3>` : ''}${Array.isArray(to) ? h`<div class="grp"><button class="tile" data-g="${i}" aria-expanded="${open}" title="${name}"><span>${icon(ic)}</span><b>${name}</b>${raw(String(icon('down')).replace('class="i"', 'class="i down"'))}</button><div class="sub" ${open ? '' : raw('hidden')}><b>${name}</b>${to.map(([r, l]) => h`<a href="#${r}" data-r="${r}">${say(l)}</a>`)}</div></div>` : h`<a class="tile" href="#${to}" data-r="${to}" title="${name}"><span>${icon(ic)}</span><b>${name}</b></a>`}`; })}`);
-    by('who').innerHTML = String(h`${icon(m.role === 'manager' ? 'wallet' : 'tie')}<span><b>${m.username}</b><small>${m.role === 'manager' ? S.money(m.balance) : m.role === 'admin' ? 'Admin' : 'Can look only'}</small></span>`);
-    by('dock').innerHTML = String(h`${DOCK.map((d) => (d ? h`<a href="#${d[0]}" data-r="${d[0]}"><span>${icon(d[1])}</span>${d[2]}</a>` : h`<button class="add" data-create aria-label="Add"><span>${icon('plus')}</span></button>`))}<button id="more"><span>${icon('menu')}</span>More</button>`);
+    const items = menu();
+    side.querySelector('nav').innerHTML = String(h`${ORDER.map((i) => { const [key, ic, to] = items[i], name = say(key), open = opened.has(String(i)); if (!to || Array.isArray(to) && !to.length) return ''; return h`${SECTIONS[i] ? h`<h3>${SECTIONS[i]}</h3>` : ''}${Array.isArray(to) ? h`<div class="grp"><button class="tile" data-g="${i}" aria-expanded="${open}" title="${name}"><span>${icon(ic)}</span><b>${name}</b>${raw(String(icon('down')).replace('class="i"', 'class="i down"'))}</button><div class="sub" ${open ? '' : raw('hidden')}><b>${name}</b>${to.map(([r, l]) => h`<a href="#${r}" data-r="${r}">${say(l)}</a>`)}</div></div>` : h`<a class="tile" href="#${to}" data-r="${to}" title="${name}"><span>${icon(ic)}</span><b>${name}</b></a>`}`; })}`);
+    by('who').innerHTML = String(h`${icon(m.role === 'manager' ? 'wallet' : 'tie')}<span><b>${m.username}</b><small>${m.role === 'manager' ? S.money(m.balance) : m.role_name}</small></span>`);
+    by('dock').innerHTML = String(h`${DOCK().map((d) => (d ? h`<a href="#${d[0]}" data-r="${d[0]}"><span>${icon(d[1])}</span>${d[2]}</a>` : h`<button class="add" data-create aria-label="Add"><span>${icon('plus')}</span></button>`))}<button id="more"><span>${icon('menu')}</span>More</button>`);
     mark();
   }
   /** Asks the server if customers can log in, and shows the answer in the header. */
@@ -44,12 +48,12 @@
   document.addEventListener('click', (e) => { if (e.target.closest('#more')) { drawer(true); return; } if (!e.target.closest('#side')) { if (mini()) closeSubs(); drawer(false); } if (!e.target.closest('#seek,#find')) hide(); if (e.target.closest('[data-create]')) create(); document.querySelectorAll('details.drop[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; }); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (mini()) closeSubs(); drawer(false); hide(); document.querySelectorAll('details.drop[open]').forEach((d) => { d.open = false; d.querySelector('summary').focus(); }); } if ((e.key === '/' && !e.target.closest('input,textarea,select,dialog')) || (e.key === 'k' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); q.focus(); } });
   by('burger').onclick = () => { closeSubs(); document.body.classList.toggle('mini'); mark(); };
-  function create() { const d = modal('What do you want to add?', h`<div class="pickers">${[['subscribers--new', 'adduser', 'User'], ['invoice--new', 'bill', 'Bill'], ...(S.isAdmin() ? [['managers--new', 'tie', 'Manager'], ['packages--new', 'list', 'Plan']] : [])].map(([r, ic, l]) => h`<a href="#${r}"><span class="ic">${icon(ic)}</span>${l}</a>`)}</div>`); on(d, 'click', 'a', () => d.close()); }
+  function create() { const d = modal('What do you want to add?', h`<div class="pickers">${g.App.adds().map(([r, ic, l]) => h`<a href="#${r}"><span class="ic">${icon(ic)}</span>${l}</a>`)}</div>`); on(d, 'click', 'a', () => d.close()); }
 
   // Search over users and pages
   const q = by('seek-q'), hits = by('hits'); let sel = 0;
   const hide = () => { document.body.classList.remove('seeking'); hits.hidden = true; q.setAttribute('aria-expanded', 'false'); };
-  const PAGES = () => g.MENU.flatMap(([n, ic, to]) => (Array.isArray(to) ? to.map(([r, l]) => [r, say(l), say(n), ic, l]) : [[to, say(n), '', ic, n]]));
+  const PAGES = () => menu().filter(([, , to]) => to).flatMap(([n, ic, to]) => (Array.isArray(to) ? to.map(([r, l]) => [r, say(l), say(n), ic, l]) : [[to, say(n), '', ic, n]]));
   function seek() {
     const t = q.value.trim().toLowerCase(); if (!t) { hits.hidden = true; return; }
     const us = S.myUsers().filter((x) => `${x.username} ${x.phone} ${x.firstname} ${x.lastname}`.toLowerCase().includes(t)), ps = PAGES().filter((p) => `${p[1]} ${p[2]} ${p[4]}`.toLowerCase().includes(t)); sel = 0;
@@ -68,6 +72,7 @@
   const applyLook = () => { const dark = look.theme === 'dark'; document.documentElement.dataset.theme = dark ? 'dark' : 'light'; by('look').replaceChildren(node(icon(dark ? 'sun' : 'moon'))); by('look').setAttribute('aria-label', dark ? 'Use light colors' : 'Use dark colors'); };
   by('look').onclick = () => { look.theme = look.theme === 'dark' ? 'light' : 'dark'; applyLook(); try { localStorage.setItem('sr-look', JSON.stringify(look)); } catch { /* not remembered */ } };
 
-  g.App = { go(r) { if (location.hash === '#' + r) render(); else location.hash = r; }, refresh() { if (g.App.hold) { g.App.hold = false; return; } render(true); shell(); }, shell };
+  const ADDS = [['subscribers--new', 'adduser', 'User', 'users.add'], ['invoice--new', 'bill', 'Bill', 'bills.add'], ['managers--new', 'tie', 'Staff login', 'managers.edit'], ['packages--new', 'list', 'Profile', 'profiles.edit']];
+  g.App = { adds: () => ADDS.filter((a) => S.can(a[3])), go(r) { if (location.hash === '#' + r) render(); else location.hash = r; }, refresh() { if (g.App.hold) { g.App.hold = false; return; } render(true); shell(); }, shell };
   applyLook(); g.startApp = () => { document.body.classList.remove('signin'); shell(); addEventListener('hashchange', () => render()); render(); health(); setInterval(health, 60000); };
 })(window);

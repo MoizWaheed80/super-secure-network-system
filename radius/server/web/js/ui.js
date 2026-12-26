@@ -47,7 +47,7 @@
     const id = 'f' + ++uid + '-' + f.k, val = v ?? f.value ?? '', a = raw(`id="${id}" name="${esc(f.k)}" ${f.req ? 'required' : ''} ${f.min !== undefined ? `min="${f.min}"` : ''} ${f.max !== undefined ? `max="${f.max}"` : ''} ${f.ro ? 'readonly' : ''}`);
     const lab = h`<label for="${id}">${f.label}${f.req ? h` <span class="req" title="Required">*</span>` : ''}</label>`, hint = f.hint ? h`<small>${f.hint}</small>` : '';
     if (f.type === 'toggle') return h`<div class="field tog"><input type="checkbox" role="switch" ${a} ${val ? raw('checked') : ''}>${lab}${hint}</div>`;
-    if (f.type === 'checks') return h`<fieldset class="field wide"><legend>${f.label}</legend><div class="checks">${f.opts.map((o) => { const [ov, ol] = Array.isArray(o) ? o : [o, o]; return h`<label><input type="checkbox" data-many="${f.k}" value="${ov}" ${(val || []).map(String).includes(String(ov)) ? raw('checked') : ''}> ${ol}</label>`; })}</div></fieldset>`;
+    if (f.type === 'checks') return h`<fieldset class="field wide ${f.ticks ? 'ticks' : ''}"><legend>${f.label}</legend><div class="checks">${f.opts.map((o) => { const [ov, ol] = Array.isArray(o) ? o : [o, o]; return h`<label><input type="checkbox" data-many="${f.k}" value="${ov}" ${(val || []).map(String).includes(String(ov)) ? raw('checked') : ''}> ${ol}</label>`; })}</div></fieldset>`;
     let c;
     if (f.type === 'select') c = h`<select ${a}>${(typeof f.opts === 'function' ? f.opts() : f.opts).map((o) => { const [ov, ol] = Array.isArray(o) ? o : [o, o]; return h`<option value="${ov}" ${String(ov) === String(val) ? raw('selected') : ''}>${word(ov, ol)}</option>`; })}</select>`;
     else if (f.type === 'textarea') c = h`<textarea rows="3" ${a}>${val}</textarea>`;
@@ -58,16 +58,19 @@
   const problem = (i) => { const v = i.validity; return v.valueMissing ? 'please fill this in.' : v.badInput ? 'please write a number.' : v.rangeUnderflow ? `please use ${i.min} or more.` : v.rangeOverflow ? `please use ${i.max} or less.` : v.typeMismatch ? 'please write it like name@example.com.' : 'please check this and try again.'; };
   function form(sections, values, submit, { button = 'Save', cancel } = {}) {
     if (sections[0] && sections[0].k) sections = [{ fields: sections }];
-    const el = node(h`<form class="form" novalidate>${sections.map((s) => h`<section class="${s.title ? 'panel' : ''}">${s.title ? h`<h2>${say(s.title)}</h2>` : ''}<div class="grid2">${s.fields.map((f) => field(f, values?.[f.k]))}</div></section>`)}<p class="error" role="alert" hidden></p><footer class="foot">${cancel === false ? '' : h`<button type="button" class="btn" data-cancel>Cancel</button>`}<button class="btn main">${say(button)}</button></footer></form>`);
+    const el = node(h`<form class="form" novalidate>${sections.map((s) => { const inner = h`${s.note ? h`<p class="note">${say(s.note)}</p>` : ''}<div class="grid2">${s.fields.map((f) => field(f, values?.[f.k]))}</div>`; return s.fold ? h`<details class="panel fold" ${s.fold(values || {}) ? raw('open') : ''}><summary><h2>${say(s.title)}</h2><span>${say(s.about)}</span>${icon('down')}</summary>${inner}</details>` : h`<section class="${s.title ? 'panel' : ''}">${s.title ? h`<h2>${say(s.title)}</h2>` : ''}${inner}</section>`; })}<p class="error" role="alert" hidden></p><footer class="foot">${cancel === false ? '' : h`<button type="button" class="btn" data-cancel>Cancel</button>`}<button class="btn main">${say(button)}</button></footer></form>`);
     const all = sections.flatMap((s) => s.fields);
     const read = () => { const out = {}; for (const f of all) {
       if (f.type === 'checks') { out[f.k] = [...el.querySelectorAll(`[data-many="${f.k}"]:checked`)].map((x) => x.value); continue; }
       const i = el.elements[f.k]; if (!i) continue;
       out[f.k] = f.type === 'toggle' ? i.checked : f.type === 'number' ? (i.value === '' ? 0 : Number(i.value)) : f.type === 'date' ? (i.value ? new Date(i.value + 'T12:00').getTime() : 0) : f.type === 'file' ? (i.files[0]?.name || values?.[f.k] || '') : f.num ? Number(i.value) : i.value.trim(); } return out; };
     el.read = read;
-    el.addEventListener('submit', (e) => { e.preventDefault(); const bad = [...el.elements].find((i) => i.willValidate && !i.checkValidity()), p = el.querySelector('.error');
+    // Boxes that only matter with another choice stay hidden until that choice is made.
+    const linked = all.filter((f) => f.when), sync = () => { const v = read(); linked.forEach((f) => { const x = f.type === 'checks' ? [...el.querySelectorAll(`[data-many="${f.k}"]`)] : [el.elements[f.k]]; x.forEach((i) => { const box = i?.closest('.field'); if (box) box.hidden = !f.when(v); }); }); };
+    if (linked.length) { el.addEventListener('input', sync); el.addEventListener('change', sync); sync(); }
+    el.addEventListener('submit', (e) => { e.preventDefault(); const bad = [...el.elements].find((i) => i.willValidate && !i.closest('.field[hidden]') && !i.checkValidity()), p = el.querySelector('.error');
       el.querySelectorAll('[aria-invalid]').forEach((i) => i.removeAttribute('aria-invalid'));
-      if (bad) { bad.setAttribute('aria-invalid', 'true'); p.textContent = `${(bad.labels?.[0]?.firstChild?.textContent || 'A field').trim()}: ${problem(bad)}`; p.hidden = false; bad.focus(); return; }
+      if (bad) { bad.setAttribute('aria-invalid', 'true'); p.textContent = `${(bad.labels?.[0]?.firstChild?.textContent || 'A field').trim()}: ${problem(bad)}`; p.hidden = false; const d = bad.closest('details'); if (d) d.open = true; bad.focus(); return; }
       p.hidden = true; submit(read(), el); });
     el.querySelector('[data-cancel]')?.addEventListener('click', () => { const d = el.closest('dialog'); if (d) d.close(); else if (typeof cancel === 'function') cancel(); else history.back(); });
     return el;

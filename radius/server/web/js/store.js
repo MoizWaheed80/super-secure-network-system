@@ -1,6 +1,6 @@
 // The panel's data, read from the server. Nothing is kept in the browser.
 (function (g) {
-  const EMPTY = { users: [], profiles: [], nas: [], hours: [], settings: {}, managers: [], me: 0 };
+  const EMPTY = { users: [], profiles: [], nas: [], hours: [], settings: {}, managers: [], roles: [], groups: [], team: [], me: 0 };
   let db = { ...EMPTY, settings: { general: {} } };
   async function call(path, body) {
     let r;
@@ -18,5 +18,5 @@
   }
   const find = (t, id) => db[t].find((x) => x.id === Number(id));
   g.BRAND = 'Super Secure Network';
-  g.Store = { get db() { return db; }, call, load, find, save() {}, myUsers: () => db.users, isAdmin: () => db.managers[0]?.role === 'admin', canWork: () => ['admin', 'manager'].includes(db.managers[0]?.role), money: (n) => 'PKR ' + Number(n || 0).toLocaleString('en-PK', { maximumFractionDigits: 2 }) };
+  g.Store = { get db() { return db; }, call, load, find, save() {}, myUsers: () => db.users, isAdmin: () => db.managers[0]?.role === 'admin', can: (...k) => k.some((x) => db.managers[0]?.can.includes(x)), money: (n) => 'PKR ' + Number(n || 0).toLocaleString('en-PK', { maximumFractionDigits: 2 }) };
 })(window);

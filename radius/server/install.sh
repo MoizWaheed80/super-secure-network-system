@@ -61,6 +61,7 @@ printf '[Unit]\nAfter=postgresql.service\n[Service]\nRestart=always\nRestartSec=
 cat > /etc/cron.d/superradius <<'C'
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */5 * * * * root superradius maintain
+* * * * * root superradius apply
 30 3 * * * root superradius backup >/dev/null
 C
 

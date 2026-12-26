@@ -1,27 +1,13 @@
 """Checks every money rule and who may see or do what, through the panel's own address. Test install only."""
-import json, ssl, subprocess, sys, urllib.request, uuid, threading, datetime as dt
+import subprocess, uuid, threading, datetime as dt
 from decimal import Decimal as D
-CTX = ssl._create_unverified_context(); fails = 0
-def check(n, ok, d=''):
-    global fails; fails += not ok; print(('PASS ' if ok else 'FAIL ') + n + ('' if ok else f'   {d}'), flush=True)
-def psql(q): return subprocess.run(['runuser', '-u', 'postgres', '--', 'psql', '-qtAX', 'superradius', '-c', q], capture_output=True, text=True, cwd='/').stdout.strip()
-class P:
-    def __init__(s, u, pw): s.c = ''; s.st, _ = s.post('login', username=u, password=pw)
-    def _go(s, path, body=None):
-        r = urllib.request.Request('https://127.0.0.1/api/' + path, data=None if body is None else json.dumps(body).encode(), headers={'Cookie': s.c, 'X-Super-Radius': '1'})
-        try:
-            with urllib.request.urlopen(r, context=CTX) as x:
-                if x.headers.get('Set-Cookie'): s.c = x.headers['Set-Cookie'].split(';')[0]
-                return x.status, json.load(x)
-        except urllib.error.HTTPError as e: return e.code, json.load(e)
-    def get(s, p): return s._go(p)[1]
-    def post(s, p, **b): return s._go(p, b)
+from client import *
 psql("TRUNCATE journal, activations, invoices, customers, panel_tries, panel_log, sessions CASCADE; DELETE FROM panel_users WHERE role = 'manager'; DELETE FROM profiles")
 a = P('moiz', 'correct horse 1'); check('admin signs in', a.st == 200)
-prof = dict(down_kbps=10000, up_kbps=10000, pool='p', period_unit='months', period_amount=1)
+prof = {k: v for k, v in PROFILE.items() if k not in ('price', 'vat')}
 a.post('profile', name='Home', price=1800, vat=0, **prof); a.post('profile', name='Taxed', price=999.99, vat=16, **prof); a.post('profile', name='Week', price=450, vat=0, **{**prof, 'period_unit': 'days', 'period_amount': 7})
 pid = {p['name']: p['id'] for p in a.get('data')['profiles']}
-acc = dict(password='manager pass 1', role='manager', enabled=True, full_name='', phone='')
+role = {r['name']: r['id'] for r in a.get('data')['roles']}; acc = dict(password='manager pass 1', role_id=role['Manager'], debt_limit=0, max_users=0, enabled=True, full_name='', phone='')
 north = a.post('account', username='north', discount_rate=10, parent_id=0, **acc)[1]['id']; south = a.post('account', username='south', discount_rate=0, parent_id=0, **acc)[1]['id']; sub = a.post('account', username='sub', discount_rate=5, parent_id=north, **acc)[1]['id']
 def user(who, name, **k): return who.post('user', **{**dict(username=name, password='x1', profile_id=pid['Home'], max_sessions=1, enabled=True, manager_id=0), **k})[1].get('id')
 def bal(i): m = [x for x in a.get('data')['team'] if x['id'] == i][0]; return m['balance'], m['debt']
@@ -84,6 +70,6 @@ check('manager edit changes the name, never expiry, profile, owner or address', 
 check('manager cannot use admin actions', {n.post(x, id=north, ids=[u1], kind='deposit', amount=5, unit='days')[0] for x in ('money', 'extend', 'refund', 'account', 'profile', 'settings', 'cancel-invoice')} == {403})
 v = P('looker', 'looker pass 22'); check('viewer cannot change anything', {v.post(x, ids=[u1])[0] for x in ('renew', 'quote', 'user', 'enable', 'disconnect', 'invoice', 'pay', 'money')} == {403})
 check('a manager cannot be placed under themselves', a.post('account', id=north, discount_rate=10, parent_id=sub, **{**acc, 'password': ''})[0] == 400)
-check('admin cannot lock themselves out', a.post('account', id=a.get('data')['me']['id'], role='viewer', enabled=True, discount_rate=0, parent_id=0)[0] == 400)
+check('admin cannot lock themselves out', a.post('account', id=a.get('data')['me']['id'], role_id=role['Cashier'], enabled=True, discount_rate=0, debt_limit=0, max_users=0, parent_id=0)[0] == 400)
 a.post('account', id=south, discount_rate=0, parent_id=0, **{**acc, 'password': '', 'enabled': False}); check('disabling an account signs it out at once', s_._go('data')[0] == 401)
-print('\nALL PASSED' if not fails else f'\n{fails} FAILED'); sys.exit(bool(fails))
+end()

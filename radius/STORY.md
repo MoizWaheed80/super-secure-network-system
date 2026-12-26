@@ -86,3 +86,12 @@ The files of version 1 were not kept.
 **Result:** after a router backup we added one line to the live router, for one test user only. That user got online through our server on 27 December. Everyone else stayed on the old system.
 
 **What we learned:** the test needed a small change in the user's home Wi-Fi device. Doing that in every home would take far too long.
+
+## Version 4: full profiles and staff logins (27 December 2026, 01:26)
+
+**What changed**
+- Profiles (internet plans) with speed, boost, data limits, daily limits, night speeds, prices and points.
+- End dates that work: the internet stops, or changes to a slower profile, and comes back after renewing.
+- Staff logins with roles (Manager, Cashier, Support, Can look only), and ticks for what each person may do.
+
+**Result:** all checks passed on a practice server and a practice MikroTik. It was not installed on the real PC, because version 5 came about one hour later with everything in it.

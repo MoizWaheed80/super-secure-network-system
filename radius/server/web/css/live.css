@@ -7,3 +7,8 @@ body.signin{display:block;overflow:auto}body.signin>:not(.gate):not(#toasts):not
 body.viewer .new,body.viewer #dock .add{visibility:hidden}
 .sheet .scroll{margin:0}@media print{.noprint,#toasts{display:none!important}.sheet{border:0}}
 .sheet+.quick{margin-top:16px}
+.fold>summary{display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 12px;cursor:pointer;list-style:none;min-height:44px}.fold>summary::-webkit-details-marker{display:none}
+.fold>summary h2{margin:0}.fold>summary span{grid-row:2;color:var(--soft);font-size:15px}.fold>summary .i{grid-area:1/2/3/3;transition:transform .2s}.fold[open]>summary .i{transform:rotate(180deg)}.fold[open]>summary{margin-bottom:18px}
+.field[hidden]{display:none}.ticks legend{margin-bottom:2px}.ticks .checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
+.meter{display:grid;gap:7px;margin-top:16px}.meter p{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.meter i{display:block;height:9px;border-radius:9px;background:var(--box);overflow:hidden}.meter i::before{content:"";display:block;height:100%;width:var(--w);background:var(--blue);border-radius:9px}
+.is-off{opacity:.55}
