@@ -4,11 +4,9 @@
 #   connect-router.ps1 -Close      closes the way again
 param([switch]$CopyLine, [switch]$Close)
 $ErrorActionPreference = 'Stop'
-$Name = 'SuperRadius'; $Router = '192.0.2.1'; $Ip = '192.168.78.2'; $Rule = 'Super Radius from the router'; $Task = 'Super Radius relay'
-$Key = "$env:USERPROFILE\.ssh\super-radius"; $Known = "$env:USERPROFILE\.ssh\super-radius-hosts"
-function Halt($Text) { Write-Host "`nSTOPPED: $Text" -ForegroundColor Yellow; exit 1 }
+. "$PSScriptRoot\common.ps1"
+$Rule = 'Super Radius from the router'
 trap { Halt "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber)). Send Claude a screenshot." }
-function Invoke-Server([string]$Command) { $ErrorActionPreference = 'Continue'; & ssh.exe -i $Key -o BatchMode=yes -o ConnectTimeout=8 -o "UserKnownHostsFile=$Known" "sr@$Ip" $Command 2>$null }
 
 # Asks our server "are you there?" the way the router would: at this PC's own address, with the router's secret.
 function Test-Way([string]$At, [int]$Port, [string]$Secret) {
@@ -20,7 +18,6 @@ function Test-Way([string]$At, [int]$Port, [string]$Secret) {
 
 if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { Halt 'our server is not on this PC yet. Do step A1 first.' }
 if ((Invoke-Server 'echo hello') -ne 'hello') { Halt 'our server does not answer. Send Claude a screenshot.' }
-$Pc = (Find-NetRoute -RemoteIPAddress $Router | Where-Object { $_.IPAddress } | Select-Object -First 1).IPAddress
 
 if ($CopyLine) {
     if (-not (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue)) { Halt 'the way to our server is not open yet. Do step A5 first.' }
@@ -30,9 +27,19 @@ if ($CopyLine) {
     Write-Host 'The line for your router is copied. Paste it in the Winbox terminal. Do not send it to anyone, because it holds a secret.' -ForegroundColor Green; exit 0
 }
 
+if (-not $Close) {
+    $Mine = Get-NetIPAddress -IPAddress $Pc -ErrorAction SilentlyContinue
+    if (-not $Mine) { Halt "this PC no longer has the address $Pc, so the router cannot reach it. Send Claude a screenshot. Do not change the router." }
+    if ("$($Mine.AddressState)" -ne 'Preferred') { Halt "the network cable of $($Mine.InterfaceAlias) is not connected, so the router cannot reach this PC. Put the cable back, wait one minute, then paste the same line again. Do not change the router." }
+    # The router only listens to this one address, so our messages to it must leave from there, also when another cable is in.
+    if (-not (Get-NetRoute -DestinationPrefix "$Router/32" -InterfaceAlias $Mine.InterfaceAlias -ErrorAction SilentlyContinue)) {
+        New-NetRoute -DestinationPrefix "$Router/32" -InterfaceAlias $Mine.InterfaceAlias -NextHop $PcGate | Out-Null
+    }
+    if ((Find-NetRoute -RemoteIPAddress $Router | Where-Object { $_.IPAddress } | Select-Object -First 1).IPAddress -ne $Pc) { Halt "messages to the router would leave from the wrong address. Send Claude a screenshot. Do not change the router." }
+}
 if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $Task; Unregister-ScheduledTask -TaskName $Task -Confirm:$false; Start-Sleep 2 }
 Get-NetFirewallRule -DisplayName $Rule* -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-if ($Close) { Write-Host 'Closed. The router can no longer reach our server.'; exit 0 }
+if ($Close) { Remove-NetRoute -DestinationPrefix "$Router/32" -Confirm:$false -ErrorAction SilentlyContinue; Write-Host 'Closed. The router can no longer reach our server.'; exit 0 }
 
 $Busy = Get-NetUDPEndpoint -LocalPort 1812, 1813 -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($Busy) { Halt "another program on this PC already uses this way: $((Get-Process -Id $Busy.OwningProcess -ErrorAction SilentlyContinue).Name)." }
@@ -43,7 +50,7 @@ Start-ScheduledTask -TaskName $Task
 # Only the router may use it from outside.
 New-NetFirewallRule -DisplayName $Rule -Direction Inbound -Action Allow -Protocol UDP -LocalPort 1812, 1813 -RemoteAddress $Router -Profile Any | Out-Null
 New-NetFirewallRule -DisplayName "$Rule (ping)" -Direction Inbound -Action Allow -Protocol ICMPv4 -IcmpType 8 -RemoteAddress $Router -Profile Any | Out-Null
-$Out = Invoke-Server "sudo superradius router ensure $Router --name mikrotik && sudo superradius router through $Router --via 192.168.78.1 && systemctl is-active freeradius"
+$Out = Invoke-Server "sudo superradius router ensure $Router --name mikrotik && sudo superradius router through $Router --via $Net.1 && systemctl is-active freeradius"
 if ($Out -notcontains 'active') { $Out; Halt 'our server did not save the router. Send Claude a screenshot.' }
 $Way = 'NO'; $Secret = Invoke-Server "sudo superradius router secret $Router"
 for ($i = 0; $i -lt 8 -and $Way -ne 'OK'; $i++) { Start-Sleep 3; if ((Test-Way $Pc 1812 $Secret) -and (Test-Way $Pc 1813 $Secret)) { $Way = 'OK' } }
@@ -51,7 +58,6 @@ $Ping = [bool](Invoke-Server "ping -c 2 -W 2 $Router > /dev/null && echo yes")
 Write-Host "This PC's address for the router: $Pc"
 Write-Host "Messages pass through this PC to our server: $Way"
 Write-Host "Our server can reach the router: $(if ($Ping) { 'OK' } else { 'NO' })"
-if ($Pc -ne '198.51.100.100') { Write-Host 'CHECK: that address is not the one we expected (198.51.100.100). Send Claude a screenshot.' -ForegroundColor Yellow }
 if ($Way -ne 'OK') { Halt 'messages do not pass through this PC yet. Send Claude a screenshot. Do not change the router.' }
 if (-not $Ping) { Halt 'our server cannot reach the router. Send Claude a screenshot. Do not change the router.' }
 Write-Host "`nREADY. This PC now passes messages from your router to our server. The router itself was not changed." -ForegroundColor Green

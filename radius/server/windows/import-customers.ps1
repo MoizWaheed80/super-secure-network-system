@@ -1,6 +1,7 @@
 # Brings the customer list from Downloads or the Desktop into our server on this PC. It asks before it saves. The list never leaves this PC.
 $ErrorActionPreference = 'Stop'
-$Key = "$env:USERPROFILE\.ssh\super-radius"; $Known = "$env:USERPROFILE\.ssh\super-radius-hosts"; $To = 'sr@192.168.78.2'
+. "$PSScriptRoot\common.ps1"
+$To = "sr@$Ip"
 $Opt = '-q', '-i', $Key, '-o', "UserKnownHostsFile=$Known", '-o', 'ConnectTimeout=10'
 $File = Get-ChildItem "$env:USERPROFILE\Downloads\*", "$env:USERPROFILE\Desktop\*" -Include *.xlsx, *.csv -Exclude '~$*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
 if (-not $File) { Write-Host 'STOPPED: there is no Excel or CSV file in Downloads or on the Desktop. In Daddy SAS, open Users List and export it.' -ForegroundColor Yellow; exit 1 }

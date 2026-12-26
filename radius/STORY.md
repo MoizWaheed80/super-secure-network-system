@@ -76,3 +76,13 @@ The files of version 1 were not kept.
 - Our server used an address range that another part of the network already used. Version 3 fixes this.
 - After a restart the router could not reach the PC. The network cable was not in the right port.
 - Some commands failed because the window was not opened as Administrator.
+
+## Version 3: a free address range, and the first real user (26 December 2026, 23:58)
+
+**What changed:** one command moves our server to a free address range and keeps the users and plans.
+
+**Problem:** on the real PC the move stopped at its last part. Running only that part again finished it.
+
+**Result:** after a router backup we added one line to the live router, for one test user only. That user got online through our server on 27 December. Everyone else stayed on the old system.
+
+**What we learned:** the test needed a small change in the user's home Wi-Fi device. Doing that in every home would take far too long.

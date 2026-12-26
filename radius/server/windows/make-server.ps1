@@ -2,11 +2,9 @@
 # Run by Windows PowerShell 5.1 (powershell.exe). That version drops double quotes inside words given to other programs, so none are used there.
 # It never talks to the MikroTik and changes nothing on the office network.
 $ErrorActionPreference = 'Stop'
-$Name = 'SuperRadius'; $Net = '192.168.78'; $Ip = "$Net.2"; $Home1 = "$env:ProgramData\SuperRadius"
-$Key = "$env:USERPROFILE\.ssh\super-radius"; $Known = "$env:USERPROFILE\.ssh\super-radius-hosts"; $Distro = 'Ubuntu-24.04'
-function Halt($Text) { Write-Host "`nSTOPPED: $Text" -ForegroundColor Yellow; exit 1 }
+. "$PSScriptRoot\common.ps1"
+$Distro = 'Ubuntu-24.04'
 trap { Halt "$($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber)). Send Claude a screenshot." }
-function Invoke-Server([string]$Command) { $ErrorActionPreference = 'Continue'; & ssh.exe -i $Key -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$Known" "sr@$Ip" $Command 2>$null }
 
 Write-Host "Our always-on server. Your real router is not used.`n"
 $Me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -30,9 +28,10 @@ if (-not $Vm) {
     if ((Get-PSDrive $env:SystemDrive[0]).Free -lt 50GB) { Halt 'the disk needs at least 50 GB free.' }
     $env:WSL_UTF8 = '1'
     if (-not ((& wsl.exe -l -q) -match [regex]::Escape($Distro))) { Halt "Ubuntu was not found for this Windows user ($env:USERNAME). Use the same user as for the practice." }
-    $Used = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like "$Net.*" -and $_.InterfaceAlias -ne "vEthernet ($Name)" }
+    if (-not (Test-Path $NetFile)) { $Net = '10.213.77'; $Ip = "$Net.2" }
+    $Problem = Get-RangeProblem $Net
+    if ($Problem) { Halt "$Problem Send Claude a screenshot." }
     if (Get-NetNat -ErrorAction SilentlyContinue | Where-Object Name -ne $Name) { Halt 'another program already shares the network on this PC (NAT). Send Claude a screenshot.' }
-    if ($Used) { Halt "the network $Net.x is already used on this PC." }
 
     Write-Host '2/5 Making the server disk. This is the slow part, about 5 to 20 minutes.'
     New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh", "$Home1\new" | Out-Null
@@ -43,7 +42,7 @@ if (-not $Vm) {
     & tar.exe -a -c -f "$Home1\server.zip" -C (Split-Path (Split-Path $PSScriptRoot)) super-radius-server
     if ($LASTEXITCODE) { Halt 'could not pack the server files.' }
     function Linux($Path) { '/mnt/' + $Path.Substring(0, 1).ToLower() + $Path.Substring(2).Replace('\', '/') }
-    & wsl.exe -d $Distro -u root -- bash (Linux "$PSScriptRoot\make-disk.sh") (Linux "$Home1\new") (Linux "$Home1\server.zip") (Linux "$Key.pub") ($Dns -join ',')
+    & wsl.exe -d $Distro -u root -- bash (Linux "$PSScriptRoot\make-disk.sh") (Linux "$Home1\new") (Linux "$Home1\server.zip") (Linux "$Key.pub") ($Dns -join ',') $Net
     if ($LASTEXITCODE) { Halt 'the server disk could not be made. Send Claude a screenshot of the lines above.' }
 
     Write-Host '3/5 Making the server'
@@ -57,6 +56,7 @@ if (-not $Vm) {
     Convert-VHD -Path "$Home1\new\server.vhd" -DestinationPath "$Home1\server.vhdx" -VHDType Dynamic
     Resize-VHD -Path "$Home1\server.vhdx" -SizeBytes 40GB
     Remove-Item -Recurse "$Home1\new"
+    Set-Content -Path $NetFile -Value $Net -Encoding ASCII
     # Only Windows itself, administrators and Hyper-V may open the folder, because the disk will hold customer details.
     & icacls.exe $Home1 /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-83-0:(OI)(CI)M' /Q | Out-Null
     & icacls.exe "$Home1\server.vhdx" /reset /Q | Out-Null; & icacls.exe "$Home1\seed.iso" /reset /Q | Out-Null
@@ -82,7 +82,7 @@ if ($Vm) {   # it was made earlier: bring it up to this version, customers stay
     Write-Host "`n   Updating our server"
     & tar.exe -a -c -f "$Home1\server.zip" -C (Split-Path (Split-Path $PSScriptRoot)) super-radius-server
     & scp.exe -q -i $Key -o "UserKnownHostsFile=$Known" "$Home1\server.zip" "sr@${Ip}:server.zip"
-    $Out = Invoke-Server 'sudo superradius backup && sudo rm -rf /opt/super-radius-server && sudo python3 -m zipfile -e server.zip /opt && sudo bash /opt/super-radius-server/install.sh 192.168.78.1 && echo UPDATED'
+    $Out = Invoke-Server "sudo superradius backup && sudo rm -rf /opt/super-radius-server && sudo python3 -m zipfile -e server.zip /opt && sudo bash /opt/super-radius-server/install.sh $Net.1 && echo UPDATED"
     if ($Out -notcontains 'UPDATED') { $Out | Select-Object -Last 8; Halt 'the update did not finish. Send Claude a screenshot.' }
 }
 

@@ -1,5 +1,5 @@
 # Passes RADIUS messages between the router and our server. It runs by itself from Windows start (task "Super Radius relay").
-param([string]$Router = '192.0.2.1', [string]$Server = '192.168.78.2', [string]$Pc = '198.51.100.100', [string]$Bind = '0.0.0.0', [int[]]$Ports = @(1812, 1813), [int]$Shift = 0)
+param([string]$Router = '192.0.2.1', [Parameter(Mandatory = $true)][string]$Server, [string]$Pc = '198.51.100.100', [string]$Bind = '0.0.0.0', [int[]]$Ports = @(1812, 1813), [int]$Shift = 0)
 $ErrorActionPreference = 'Stop'
 # Kept to C# 5, the version inside Windows PowerShell 5.1.
 Add-Type -TypeDefinition @'

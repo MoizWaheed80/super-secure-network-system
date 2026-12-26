@@ -1,8 +1,8 @@
 #!/bin/bash
 # Makes the disk and the first-start settings for the always-on server. Runs inside Ubuntu on Windows, called by make-server.ps1.
-# Usage: make-disk.sh OUT_FOLDER ZIP PUBLIC_KEY_FILE DNS[,DNS...]
+# Usage: make-disk.sh OUT_FOLDER ZIP PUBLIC_KEY_FILE DNS[,DNS...] RANGE, for example 10.213.77
 set -euo pipefail
-OUT=$1 ZIP=$2 KEY=$3 DNS=$4
+OUT=$1 ZIP=$2 KEY=$3 DNS=$4 NET=$5
 [ -s "$ZIP" ] && [ -s "$KEY" ] || { echo "STOPPED: the server files or the key are missing." >&2; exit 1; }
 DATE=20261213 SUM=ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2
 K=/var/lib/superradius-disk; mkdir -p $K; cd $K
@@ -25,8 +25,8 @@ ethernets:
   main:
     match: {name: "e*"}
     dhcp4: false
-    addresses: [192.168.78.2/24]
-    routes: [{to: default, via: 192.168.78.1}]
+    addresses: [$NET.2/24]
+    routes: [{to: default, via: $NET.1}]
     nameservers: {addresses: [$DNS]}
 N
 cat > seed/user-data <<U
@@ -54,7 +54,7 @@ write_files:
       fi
       for i in \$(seq 60); do apt-get update -q >/dev/null 2>&1 && break; sleep 5; done
       # No real router is added here. This address is only the Windows PC itself.
-      bash /opt/super-radius-server/install.sh 192.168.78.1
+      bash /opt/super-radius-server/install.sh $NET.1
       touch /etc/superradius/ready
   - path: /etc/systemd/system/first-start.service
     content: |
