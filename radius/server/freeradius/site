@@ -1,0 +1,78 @@
+# Super Radius: PPPoE logins and usage reports from MikroTik.
+server default {
+	listen {
+		type = auth
+		ipaddr = *
+		port = 1812
+	}
+	listen {
+		type = acct
+		ipaddr = *
+		port = 1813
+	}
+
+	authorize {
+		preprocess
+		update control {
+			&Tmp-String-0 := "%{sql:SELECT login_check('%{User-Name}', '%{Calling-Station-Id}')}"
+		}
+		# No answer from the database. Stay silent, so the router can try its next RADIUS server.
+		if (!&control:Tmp-String-0 || &control:Tmp-String-0 == "") {
+			do_not_respond
+		}
+		elsif (&control:Tmp-String-0 != "ok" && &control:Tmp-String-0 != "expired pool") {
+			reject
+		}
+		chap
+		mschap
+		sql
+		pap
+	}
+
+	authenticate {
+		Auth-Type PAP {
+			pap
+		}
+		Auth-Type CHAP {
+			chap
+		}
+		Auth-Type MS-CHAP {
+			mschap
+		}
+	}
+
+	preacct {
+		preprocess
+		acct_unique
+	}
+
+	accounting {
+		update control {
+			&Tmp-String-0 := "%{sql:SELECT accounting('%{Acct-Status-Type}', '%{Acct-Unique-Session-Id}', '%{Acct-Session-Id}', '%{User-Name}', coalesce((SELECT nasname FROM nas WHERE nasname = '%{NAS-IP-Address}'), '%{Packet-Src-IP-Address}'), '%{%{NAS-Port-Id}:-%{NAS-Port}}', '%{Called-Station-Id}', '%{Calling-Station-Id}', '%{Framed-IP-Address}', '%{Acct-Session-Time}', '%{Acct-Input-Gigawords}', '%{Acct-Input-Octets}', '%{Acct-Output-Gigawords}', '%{Acct-Output-Octets}', '%{Acct-Terminate-Cause}')}"
+		}
+		# Not saved: stay silent, so the router sends it again.
+		if (&control:Tmp-String-0 != "1") {
+			do_not_respond
+		}
+		else {
+			ok
+		}
+	}
+
+	post-auth {
+		update control {
+			&Tmp-String-1 := "%{sql:SELECT log_login('%{User-Name}', '%{Calling-Station-Id}', '%{Packet-Src-IP-Address}', true, '%{control:Tmp-String-0}')}"
+		}
+		Post-Auth-Type REJECT {
+			if (&control:Tmp-String-0 == "ok" || &control:Tmp-String-0 == "expired pool") {
+				update control {
+					&Tmp-String-0 := "wrong password"
+				}
+			}
+			update control {
+				&Tmp-String-1 := "%{sql:SELECT log_login('%{User-Name}', '%{Calling-Station-Id}', '%{Packet-Src-IP-Address}', false, '%{control:Tmp-String-0}')}"
+			}
+			attr_filter.access_reject
+		}
+	}
+}

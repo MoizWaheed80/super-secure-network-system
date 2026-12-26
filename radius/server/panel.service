@@ -1,0 +1,16 @@
+[Unit]
+Description=Super Radius web panel
+After=network.target postgresql.service
+
+[Service]
+User=srpanel
+ExecStart=/usr/bin/python3.12 -B /usr/local/lib/superradius/panel.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+# Radius
+
+Our own system for an internet service: a RADIUS server that tells a MikroTik router who may connect and at what speed, and a web panel for users, profiles, bills and staff.
+
+![The panel's Home screen, with made-up data](panel.png)
+
+_The picture shows made-up customers and numbers._
+
+**Read [STORY.md](STORY.md)** for every version from the start, with the problems we met and how we fixed them.
+
+| Folder | What is in it |
+|---|---|
+| [`server/`](server/) | The newest server and panel. FreeRADIUS, PostgreSQL and Python on Ubuntu 24.04, with scripts to run it on a Windows PC |
+| [`demo/`](demo/) | A panel with made-up customers. Open `demo/super-radius.html` in a browser |
+| [`website-reader/`](website-reader/) | The tool that listed the pages of our old panel |
+
+To see an older server version, open the list of tags and choose one, for example `radius-v2`.
+
+**Where it stands (27 December 2026):** one test user is online through our server. All other customers are still on the old system and will move in small groups.
+
+**Before you use it:** the router and PC addresses in `server/windows/` are examples, so change them to your own. Passwords and router secrets are made during the setup and are never in this repository.

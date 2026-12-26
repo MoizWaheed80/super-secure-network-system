@@ -1,0 +1,30 @@
+# Super Radius: database connection. The customer rules live in schema.sql.
+sql {
+	dialect = "postgresql"
+	driver = "rlm_sql_postgresql"
+	server = "127.0.0.1"
+	port = 5432
+	login = "freeradius"
+	password = "@DB_PASSWORD@"
+	radius_db = "superradius"
+	read_clients = yes
+	client_table = "nas"
+	read_groups = no
+	pool {
+		start = 0
+		min = 2
+		# More than the 32 worker threads, so a rush of logins never waits for a connection
+		max = 40
+		spare = 6
+		uses = 0
+		retry_delay = 3
+		lifetime = 0
+		idle_timeout = 300
+		connect_timeout = 2
+	}
+	sql_user_name = "%{tolower:%{User-Name}}"
+	safe_characters = "@abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_: /+#&!*~,()<>"
+	client_query = "SELECT id, nasname, shortname, type, secret, server FROM nas"
+	authorize_check_query = "SELECT id, username, attribute, value, op FROM radcheck WHERE username = who('%{SQL-User-Name}')"
+	authorize_reply_query = "SELECT id, username, attribute, value, op FROM radreply WHERE username = who('%{SQL-User-Name}')"
+}

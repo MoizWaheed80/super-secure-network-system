@@ -65,3 +65,14 @@ Only the last demo is saved here. Folder: `demo/`
 - While checking the scripts again we found a fault that would probably have stopped the setup on Windows. So version 1 was never used, and version 2 replaced it.
 
 The files of version 1 were not kept.
+
+## Version 2: the way from the router to our server (26 December 2026, 16:41)
+
+**What changed:** the setup fault is fixed. A small helper on the PC now passes messages between the router and our server, and there is a check that only looks and changes nothing.
+
+**Result:** the first run on the real PC ended with READY at 22:05.
+
+**Problems found that night**
+- Our server used an address range that another part of the network already used. Version 3 fixes this.
+- After a restart the router could not reach the PC. The network cable was not in the right port.
+- Some commands failed because the window was not opened as Administrator.

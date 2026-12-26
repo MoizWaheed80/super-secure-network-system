@@ -1,0 +1,9 @@
+/* Only what the live panel needs beyond the shared look in app.css. */
+@font-face{font-family:"Red Hat Text";src:url(../fonts/red-hat-text-latin-wght-normal.woff2) format("woff2");font-weight:300 700;font-display:swap}
+@font-face{font-family:"Red Hat Display";src:url(../fonts/red-hat-display-latin-wght-normal.woff2) format("woff2");font-weight:300 900;font-display:swap}
+body.signin{display:block;overflow:auto}body.signin>:not(.gate):not(#toasts):not(dialog){display:none}body:not(.signin)>.gate{display:none}
+.gate{min-height:100dvh;display:grid;place-items:center;padding:20px;background:linear-gradient(160deg,var(--h1),var(--h2))}
+.gate>div{width:min(100%,420px);background:var(--card);border-radius:26px;padding:32px 28px;box-shadow:var(--lift)}.gate img{width:72px;height:72px;margin-bottom:14px}.gate h1{font-size:28px;margin-bottom:6px}.gate form{margin-top:22px}.gate .grid2{grid-template-columns:1fr}.gate .btn.main{width:100%}
+body.viewer .new,body.viewer #dock .add{visibility:hidden}
+.sheet .scroll{margin:0}@media print{.noprint,#toasts{display:none!important}.sheet{border:0}}
+.sheet+.quick{margin-top:16px}
