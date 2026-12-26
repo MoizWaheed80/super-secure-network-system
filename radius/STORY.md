@@ -95,3 +95,13 @@ The files of version 1 were not kept.
 - Staff logins with roles (Manager, Cashier, Support, Can look only), and ticks for what each person may do.
 
 **Result:** all checks passed on a practice server and a practice MikroTik. It was not installed on the real PC, because version 5 came about one hour later with everything in it.
+
+## Version 5: moving customers without visiting homes (27 December 2026, 02:34)
+
+**What changed:** a "Move to our server" button. The customer keeps the same username and password. Our server stays silent about everyone who is not moved, so the router asks the old system for them.
+
+**Problems**
+- Moving a whole area at once cut that area off for a moment in the practice, and one device could not come back. So we move customers one by one or in small groups.
+- Our app showed the test user as offline when they were online. Fixed.
+
+**Result:** all checks passed on the practice MikroTik. With 300 customers connecting at once it took 73 seconds, against 68 without our server. It has not been tried with the real old system yet.

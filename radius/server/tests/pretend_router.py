@@ -7,6 +7,7 @@ from Crypto.Hash import MD4
 NAS = '127.0.0.2'
 def run(*a, stdin=None): return subprocess.run(['superradius', *a], capture_output=True, text=True, input=stdin)
 def psql(q): return subprocess.run(['runuser', '-u', 'postgres', '--', 'psql', '-qtAX', 'superradius', '-c', q], capture_output=True, text=True, cwd='/').stdout.strip()
+psql("UPDATE settings SET value = '0' WHERE key = 'moving'")   # moving customers has its own check, moving_check.py
 SECRET = run('router', 'secret', NAS).stdout.strip().encode()
 AVP = lambda t, v: bytes([t, len(v) + 2]) + v
 VSA = lambda vendor, t, v: AVP(26, struct.pack('>I', vendor) + bytes([t, len(v) + 2]) + v)

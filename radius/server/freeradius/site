@@ -20,6 +20,10 @@ server default {
 		if (!&control:Tmp-String-0 || &control:Tmp-String-0 == "") {
 			do_not_respond
 		}
+		# While customers are moving here in groups: this one still belongs to the other server, so let the router ask it.
+		elsif (&control:Tmp-String-0 == "not moved") {
+			do_not_respond
+		}
 		elsif (&control:Tmp-String-0 != "ok" && &control:Tmp-String-0 != "expired pool") {
 			reject
 		}
@@ -48,9 +52,9 @@ server default {
 
 	accounting {
 		update control {
-			&Tmp-String-0 := "%{sql:SELECT accounting('%{Acct-Status-Type}', '%{Acct-Unique-Session-Id}', '%{Acct-Session-Id}', '%{User-Name}', coalesce((SELECT nasname FROM nas WHERE nasname = '%{NAS-IP-Address}'), '%{Packet-Src-IP-Address}'), '%{%{NAS-Port-Id}:-%{NAS-Port}}', '%{Called-Station-Id}', '%{Calling-Station-Id}', '%{Framed-IP-Address}', '%{Acct-Session-Time}', '%{Acct-Input-Gigawords}', '%{Acct-Input-Octets}', '%{Acct-Output-Gigawords}', '%{Acct-Output-Octets}', '%{Acct-Terminate-Cause}')}"
+			&Tmp-String-0 := "%{sql:SELECT accounting('%{Acct-Status-Type}', '%{Acct-Unique-Session-Id}', '%{Acct-Session-Id}', '%{User-Name}', coalesce((SELECT nasname FROM nas WHERE nasname = '%{NAS-IP-Address}'), '%{Packet-Src-IP-Address}'), '%{%{NAS-Port-Id}:-%{NAS-Port}}', '%{Called-Station-Id}', '%{Calling-Station-Id}', '%{Framed-IP-Address}', '%{Acct-Session-Time}', '%{Acct-Input-Gigawords}', '%{Acct-Input-Octets}', '%{Acct-Output-Gigawords}', '%{Acct-Output-Octets}', '%{Acct-Terminate-Cause}', '%{Class}')}"
 		}
-		# Not saved: stay silent, so the router sends it again.
+		# Not saved, or the other server let this customer in and must get the report: stay silent.
 		if (&control:Tmp-String-0 != "1") {
 			do_not_respond
 		}
@@ -60,8 +64,13 @@ server default {
 	}
 
 	post-auth {
-		update control {
-			&Tmp-String-1 := "%{sql:SELECT log_login('%{User-Name}', '%{Calling-Station-Id}', '%{Packet-Src-IP-Address}', true, '%{control:Tmp-String-0}')}"
+		if (&control:Tmp-String-0 == "ok" || &control:Tmp-String-0 == "expired pool") {
+			update reply {
+				&Class := 0x7375706572726164697573
+			}
+			update control {
+				&Tmp-String-1 := "%{sql:SELECT log_login('%{User-Name}', '%{Calling-Station-Id}', '%{Packet-Src-IP-Address}', true, '%{control:Tmp-String-0}')}"
+			}
 		}
 		Post-Auth-Type REJECT {
 			if (&control:Tmp-String-0 == "ok" || &control:Tmp-String-0 == "expired pool") {
@@ -71,6 +80,10 @@ server default {
 			}
 			update control {
 				&Tmp-String-1 := "%{sql:SELECT log_login('%{User-Name}', '%{Calling-Station-Id}', '%{Packet-Src-IP-Address}', false, '%{control:Tmp-String-0}')}"
+			}
+			# While customers are moving here, a wrong password in our list must not cut anyone off: the other server still knows the right one.
+			if ("%{sql:SELECT try_other('%{User-Name}', '%{control:Tmp-String-0}')}" == "yes") {
+				do_not_respond
 			}
 			attr_filter.access_reject
 		}

@@ -1,8 +1,9 @@
 # Opens the way from the router to our server on this PC. It does not touch the router. Safe to run again.
 #   connect-router.ps1             prepares this PC and our server
 #   connect-router.ps1 -CopyLine   copies the one line for the router, with its secret, ready to paste in Winbox
+#   connect-router.ps1 -CopyMoveLine   copies the line that lets customers move here one by one, without @sr
 #   connect-router.ps1 -Close      closes the way again
-param([switch]$CopyLine, [switch]$Close)
+param([switch]$CopyLine, [switch]$CopyMoveLine, [switch]$Close)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\common.ps1"
 $Rule = 'Super Radius from the router'
@@ -19,10 +20,16 @@ function Test-Way([string]$At, [int]$Port, [string]$Secret) {
 if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { Halt 'our server is not on this PC yet. Do step A1 first.' }
 if ((Invoke-Server 'echo hello') -ne 'hello') { Halt 'our server does not answer. Send Claude a screenshot.' }
 
-if ($CopyLine) {
+if ($CopyLine -or $CopyMoveLine) {
     if (-not (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue)) { Halt 'the way to our server is not open yet. Do step A5 first.' }
     $Secret = Invoke-Server "sudo superradius router secret $Router"
     if ($Secret -notmatch '^[0-9a-f]{32}$') { Halt 'our server did not give the line. Send Claude a screenshot.' }
+    if ($CopyMoveLine) {
+        # An older server refuses customers it does not know, and the router asks nobody else after a refusal. So never give the line for one.
+        if ((Invoke-Server "sudo superradius moving") -ne 'moving is on') { Halt 'our server is not ready for this line. Update it first. Do not change the router.' }
+        Set-Clipboard "/radius add service=ppp address=$Pc secret=$Secret src-address=$Router authentication-port=1812 accounting-port=1813 timeout=500ms comment=super-radius-move place-before=0"
+        Write-Host 'The line for your router is copied. Paste it in the Winbox terminal. Do not send it to anyone, because it holds a secret.' -ForegroundColor Green; exit 0
+    }
     Set-Clipboard "/radius add service=ppp domain=sr address=$Pc secret=$Secret src-address=$Router authentication-port=1812 accounting-port=1813 timeout=3s comment=super-radius-test place-before=0"
     Write-Host 'The line for your router is copied. Paste it in the Winbox terminal. Do not send it to anyone, because it holds a secret.' -ForegroundColor Green; exit 0
 }

@@ -140,6 +140,7 @@ def install():
     env = {**os.environ, 'DEBIAN_FRONTEND': 'noninteractive'}
     sh('apt-get', 'update', '-q', env=env); sh('apt-get', 'install', '-y', '-q', '--no-install-recommends', 'qemu-system-x86', 'iproute2', 'kmod', env=env)
     link(); sh('bash', f'{HERE}/install.sh', ROUTER, env=env)
+    sql("UPDATE settings SET value = '0' WHERE key = 'moving'")   # here is no other server, so every customer is ours
 
 
 def online():

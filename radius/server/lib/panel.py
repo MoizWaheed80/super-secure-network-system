@@ -48,13 +48,13 @@ def rows(db, sql, args=()):
 PERMS = {
     'Users': [('users.view', 'See users'), ('users.add', 'Add users'), ('users.edit', 'Change name, phone, address, notes and allowed device'), ('users.password', 'Change a user’s password'), ('users.renew', 'Renew a profile'),
               ('users.plan', 'Change a user’s profile without a charge'), ('users.date', 'Change the end date'), ('users.extend', 'Give free extra time'), ('users.network', 'Set a fixed address and number of devices'),
-              ('users.move', 'Move a user to another manager'), ('users.onoff', 'Turn users on and off'), ('users.disconnect', 'Disconnect users')],
+              ('users.move', 'Move a user to another manager'), ('users.onoff', 'Turn users on and off'), ('users.disconnect', 'Disconnect users'), ('users.server', 'Move users between Daddy SAS and our server')],
     'Profiles': [('profiles.view', 'See profiles and prices'), ('profiles.edit', 'Add and change profiles')],
     'Money': [('bills.view', 'See bills'), ('bills.add', 'Make bills'), ('bills.pay', 'Take payment for bills'), ('bills.cancel', 'Cancel bills'), ('renewals.view', 'See renewals'), ('renewals.refund', 'Give money back for a renewal'), ('sales.view', 'See sales, and the money each person took')],
     'Staff': [('managers.view', 'See managers, their balance and money history'), ('managers.edit', 'Add and change staff logins below them'), ('managers.money', 'Add and take managers’ money')],
     'System': [('reports.view', 'See connections, internet use and login tries'), ('log.view', 'See what people did'), ('routers.view', 'See routers'), ('settings.edit', 'Change settings')]}
 EVERY = [k for group in PERMS.values() for k, _ in group]
-OFFICE = {'profiles.edit', 'managers.money', 'settings.edit'}   # these touch everyone, so they never work for a manager or a manager's staff
+OFFICE = {'users.server', 'profiles.edit', 'managers.money', 'settings.edit'}   # these touch everyone, so they never work for a manager or a manager's staff
 NEEDS = {'renewals.refund': 'renewals.view', 'bills.add': 'users.view', 'users.renew': 'profiles.view', 'users.add': 'profiles.view', 'users.plan': 'profiles.view'}
 
 
@@ -140,7 +140,7 @@ def data(db, me, q):
         return {**out, 'users': [], 'online': [], 'profiles': [], 'team': [], 'nas': [], 'settings': {}, 'hours': [], 'roles': []}
     see = 'users.view' in can
     out['users'] = rows(db, f'''SELECT c.id, c.username, c.full_name, c.phone, c.address, c.notes, c.profile_id, c.manager_id, c.enabled, c.expires_at AS expiration, host(c.static_ip) AS static_ip,
-        c.mac_lock, c.max_sessions, c.created_at, c.used_down, c.used_up, c.used_secs, c.extra_bytes, c.trial, c.points, coalesce(u.down_bytes, 0) AS today_dl, coalesce(u.up_bytes, 0) AS today_ul, coalesce(u.seconds, 0) AS today_secs, n.mode, n.allowed, n.rate
+        c.mac_lock, c.max_sessions, c.created_at, c.moved_at IS NOT NULL AS moved, c.used_down, c.used_up, c.used_secs, c.extra_bytes, c.trial, c.points, coalesce(u.down_bytes, 0) AS today_dl, coalesce(u.up_bytes, 0) AS today_ul, coalesce(u.seconds, 0) AS today_secs, n.mode, n.allowed, n.rate
         FROM customers c LEFT JOIN usage_daily u ON u.username = c.username AND u.day = current_date CROSS JOIN LATERAL plan_now(c.username) n WHERE {OWN} ORDER BY c.id''', t) if see else []
     out['online'] = rows(db, LIVE, t) if see else []
     out['profiles'] = rows(db, 'SELECT p.*, (SELECT count(*) FROM profile_rules r WHERE r.profile_id = p.id) AS rules FROM profiles p ORDER BY p.id') if 'profiles.view' in can else rows(db, 'SELECT id, name, enabled, kind FROM profiles ORDER BY id')
@@ -149,6 +149,7 @@ def data(db, me, q):
         out['team'] = [{k: m[k] for k in ('id', 'username', 'role', 'parent_id')} for m in out['team']]
     out['nas'] = rows(db, 'SELECT n.id, n.nasname, n.shortname, n.coa_port, (SELECT max(updated_at) FROM sessions WHERE nas = n.nasname::inet) AS last_report FROM nas n ORDER BY n.id')
     out['settings'] = {r['key']: r['value'] for r in rows(db, 'SELECT key, value FROM settings')} if 'settings.edit' in can else {}
+    out['moving'] = bool(rows(db, "SELECT 1 FROM settings WHERE key = 'moving' AND value = '1'"))
     out['roles'] = rows(db, 'SELECT id, name, kind, perms FROM roles ORDER BY id') if 'managers.edit' in can else []
     out['groups'] = [[g, items] for g, items in PERMS.items()] if 'managers.edit' in can else []
     out['hours'] = rows(db, f'''SELECT t AS at, (SELECT count(DISTINCT username) FROM sessions s WHERE s.started_at <= t AND coalesce(s.stopped_at, now()) >= t AND {OWN_NAME}) AS n
@@ -245,16 +246,22 @@ def note(db, me, event, detail):
     db.execute('INSERT INTO panel_log (who, event, detail, ip) VALUES (%s, %s, %s, %s)', (me['username'], event, detail[:1000], me['ip']))
 
 
-def drop(db, names):
-    """Asks the router to disconnect these users. Returns how many it did, and a message if it could not do them all."""
+def drop(db, names, elsewhere=False):
+    """Asks the router to disconnect these users. Returns how many it did, and a message if it could not do them all.
+    elsewhere also reaches connections that the other server let in, which this server knows only by name."""
     found = rows(db, 'SELECT o.username, coalesce(o.login, o.username) AS login, o.session_id, n.nasname, n.secret, n.coa_port FROM online o JOIN nas n ON n.nasname = host(o.nas) WHERE o.username = ANY(%s)', (names,))
+    if elsewhere:
+        here = {f['username'] for f in found}
+        found = [{'username': n, 'login': n, 'session_id': None, **r} for r in rows(db, "SELECT nasname, secret, coa_port FROM nas WHERE shortname <> 'through-pc'") for n in names if n not in here]
     done, problem, silent = 0, None, set()
     for r in found:
         if r['nasname'] in silent:
             continue
-        out = radclient(f"{r['nasname']}:{r['coa_port']}", 'disconnect', r['secret'], {'User-Name': r['login'], 'Acct-Session-Id': r['session_id']})
+        out = radclient(f"{r['nasname']}:{r['coa_port']}", 'disconnect', r['secret'], {'User-Name': r['login'], **({'Acct-Session-Id': r['session_id']} if r['session_id'] else {})})
         if 'Disconnect-ACK' in out:
             done += 1
+        elif 'Disconnect-NAK' in out and elsewhere:
+            pass   # not online at this router now
         elif 'Disconnect-NAK' in out:
             problem = f"The router refused to disconnect {r['username']}."
         else:
@@ -569,6 +576,26 @@ def enable(db, me, b):
     return {'count': len(found), 'drop': [] if on else [f['username'] for f in found]}
 
 
+@route(POST, 'moved', 'users.server')
+def moved(db, me, b):
+    """Says which server lets these users in, then disconnects them once so that they dial in there."""
+    on, found = b.get('on') is True, names_of(db, me, ids(b))
+    if len(found) > 50:
+        raise Bad('Move at most 50 users at a time.')
+    if on:
+        # The router does not ask the other server after a refusal, so nobody moves who would be refused here.
+        bad = [f['username'] for f in found if not f['enabled'] or not f['password'] or not rows(db, "SELECT 1 FROM plan_now(%s) WHERE allowed AND mode <> 'ended'", (f['username'],))]
+        if bad:
+            raise Bad(f"These users would have no internet here: {', '.join(bad[:10])}. Check that they are on, have a password and have not ended. Nobody was moved.")
+    todo = [f for f in found if rows(db, 'UPDATE customers SET moved_at = CASE WHEN %s THEN now() END WHERE id = %s AND (moved_at IS NULL) = %s RETURNING id', (on, f['id'], on))]
+    if todo:
+        note(db, me, 'Moved to our server' if on else 'Moved back to Daddy SAS', summary(todo))
+    online = {r['username'] for r in rows(db, 'SELECT username FROM online WHERE username = ANY(%s)', ([f['username'] for f in found],))} if on else set()
+    # Someone who moved earlier can be with the other server again, after our server was off. Pressing it once more brings them back.
+    names = [f['username'] for f in (found if on else todo) if f['username'] not in online]
+    return {'count': len({*names, *(f['username'] for f in todo)}), 'drop': names, 'elsewhere': on}
+
+
 @route(POST, 'disconnect', 'users.disconnect')
 def disconnect(db, me, b):
     found = names_of(db, me, ids(b)); note(db, me, 'Disconnected', summary(found))
@@ -859,7 +886,7 @@ class Handler(BaseHTTPRequestHandler):
                 if names:
                     db.commit()
                     must = out.pop('must', False)
-                    out['dropped'], problem = drop(c, names)
+                    out['dropped'], problem = drop(c, names, out.pop('elsewhere', False))
                     if problem and must:
                         raise Bad(problem, 502)
                     out['warning'] = problem

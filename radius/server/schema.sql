@@ -196,6 +196,9 @@ END $$;
 
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS login text;   -- the name exactly as the router knows it, needed to disconnect
 
+-- While customers move here in groups (setting "moving" = 1), a plain name is ours only once it is marked as moved. NAME@sr is always ours.
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS moved_at timestamptz;
+
 CREATE OR REPLACE FUNCTION setting(k text) RETURNS text LANGUAGE sql STABLE AS $$ SELECT value FROM settings WHERE key = k $$;
 
 -- Sessions the router has reported on recently. Three missed reports means the session is gone.
@@ -275,11 +278,18 @@ BEGIN
   RETURN e;
 END $$;
 
+INSERT INTO settings VALUES ('moving', '1') ON CONFLICT DO NOTHING;
+CREATE OR REPLACE FUNCTION ours(p_user text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT setting('moving') <> '1' OR lower(decode_name(p_user)) LIKE '_%@sr' OR EXISTS (SELECT 1 FROM customers WHERE username = who(p_user) AND moved_at IS NOT NULL) $$;
+CREATE OR REPLACE FUNCTION try_other(p_user text, p_reason text) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT CASE WHEN setting('moving') = '1' AND lower(decode_name(p_user)) NOT LIKE '_%@sr' AND p_reason IN ('wrong password', 'no password saved') THEN 'yes' ELSE 'no' END $$;
+
 -- May this customer connect? The password is checked afterwards by FreeRADIUS.
 CREATE OR REPLACE FUNCTION login_check(p_user text, p_mac text) RETURNS text
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public AS $$
 DECLARE c customers;
 BEGIN
+  IF NOT ours(p_user) THEN RETURN 'not moved'; END IF;
   SELECT * INTO c FROM customers WHERE username = who(p_user);
   IF NOT FOUND THEN RETURN 'unknown username'; END IF;
   IF NOT c.enabled THEN RETURN 'disabled'; END IF;
@@ -325,9 +335,10 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER note_given AFTER INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION note_given();
 
+DROP FUNCTION IF EXISTS accounting(text, text, text, text, text, text, text, text, text, text, text, text, text, text, text);
 -- One report from the router. Counters are running totals, so a repeated or missed report never miscounts.
 CREATE OR REPLACE FUNCTION accounting(p_status text, p_key text, p_sid text, p_user text, p_nas text, p_port text, p_service text,
-  p_mac text, p_ip text, p_seconds text, p_up_giga text, p_up text, p_down_giga text, p_down text, p_cause text) RETURNS int
+  p_mac text, p_ip text, p_seconds text, p_up_giga text, p_up text, p_down_giga text, p_down text, p_cause text, p_class text DEFAULT '') RETURNS int
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE
   s sessions; u text := who(p_user); m text := nullif(upper(p_mac), ''); secs bigint := coalesce(nullif(p_seconds, ''), '0')::bigint;
@@ -337,8 +348,10 @@ DECLARE
 BEGIN
   IF p_status IN ('Accounting-On', 'Accounting-Off') THEN
     UPDATE sessions SET stopped_at = now(), cause = 'Router restarted' WHERE nas = p_nas::inet AND stopped_at IS NULL;
-    RETURN 1;
+    RETURN 1;   -- the router tells each server by itself, also when only a RADIUS line was added
   END IF;
+  -- The router repeats our mark for every session that we let in. The others belong to the other server.
+  IF setting('moving') = '1' AND coalesce(p_class, '') <> '0x7375706572726164697573' AND lower(decode_name(p_user)) NOT LIKE '_%@sr' THEN RETURN 0; END IF;
   IF p_status NOT IN ('Start', 'Interim-Update', 'Stop') OR p_key = '' OR u = '' THEN RETURN 1; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(u, 0));
   SELECT * INTO s FROM sessions WHERE session_key = p_key FOR UPDATE;
@@ -357,9 +370,9 @@ BEGIN
   d_up := greatest(up - s.up_bytes, 0); d_down := greatest(down - s.down_bytes, 0);
   UPDATE sessions SET updated_at = now(), seconds = greatest(seconds, secs), up_bytes = greatest(up_bytes, up), down_bytes = greatest(down_bytes, down),
     ip = coalesce(nullif(p_ip, '')::inet, ip),
-    stopped_at = CASE WHEN p_status = 'Stop' THEN coalesce(CASE WHEN cause = 'Lost' THEN NULL ELSE stopped_at END, now())
-                      WHEN cause = 'Lost' THEN NULL ELSE stopped_at END,
-    cause = CASE WHEN p_status = 'Stop' THEN coalesce(nullif(p_cause, ''), 'Stopped') WHEN cause = 'Lost' THEN NULL ELSE cause END
+    stopped_at = CASE WHEN p_status = 'Stop' THEN coalesce(CASE WHEN cause IN ('Lost', 'Router restarted') THEN NULL ELSE stopped_at END, now())
+                      WHEN cause IN ('Lost', 'Router restarted') THEN NULL ELSE stopped_at END,
+    cause = CASE WHEN p_status = 'Stop' THEN coalesce(nullif(p_cause, ''), 'Stopped') WHEN cause IN ('Lost', 'Router restarted') THEN NULL ELSE cause END
     WHERE id = s.id;
   IF d_up + d_down > 0 THEN
     INSERT INTO usage_daily VALUES (u, current_date, d_up, d_down)
@@ -382,7 +395,7 @@ CREATE OR REPLACE FUNCTION maintain() RETURNS void LANGUAGE sql AS $$
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
 GRANT SELECT ON nas, radcheck, radreply TO freeradius;
-GRANT EXECUTE ON FUNCTION decode_name, who, setting, login_check, accounting, log_login, reply_lines TO freeradius;
+GRANT EXECUTE ON FUNCTION decode_name, who, ours, try_other, setting, login_check, accounting, log_login, reply_lines TO freeradius;
 GRANT SELECT ON settings TO freeradius;
 
 GRANT SELECT, INSERT, UPDATE ON customers, profiles TO srpanel;

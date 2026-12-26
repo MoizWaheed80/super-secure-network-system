@@ -374,7 +374,7 @@ def import_csv(db, a):
         print('\nTrying a login for each one, only inside this server:')
         for c in good:
             if c['password']:
-                out = radclient('127.0.0.1:1812', 'auth', config('local', 'secret'), {'User-Name': c['username'], 'User-Password': c['password'], 'Calling-Station-Id': c['mac_lock'] or '00:00:00:00:00:00'})
+                out = radclient('127.0.0.1:1812', 'auth', config('local', 'secret'), {'User-Name': c['username'] + '@sr', 'User-Password': c['password'], 'Calling-Station-Id': c['mac_lock'] or '00:00:00:00:00:00'})
                 why = '' if 'Access-Accept' in out else (one(db, 'SELECT reason FROM auth_log WHERE username=%s ORDER BY id DESC LIMIT 1', (c['username'],)) or ['no answer'])[0]
                 print(f"  {c['username']}: " + (f'REFUSED, {why}' if why else 'OK'))
 
@@ -409,9 +409,19 @@ def disconnect(db, a):
             raise Stop('The router refused.' if 'Disconnect-NAK' in out else 'The router did not answer. Check that RADIUS > Incoming is on and uses the same port.')
 
 
+def moving(db, a):
+    """Checks with a made-up name that this server stays silent for customers who have not moved."""
+    out = radclient('127.0.0.1:1812', 'auth', config('local', 'secret'), {'User-Name': f'nobody-{secrets.token_hex(6)}', 'User-Password': 'x'})
+    print('moving is on' if 'Access-Reject' not in out and 'Access-Accept' not in out and one(db, "SELECT value FROM settings WHERE key = 'moving'")[0] == '1' and status_answers() else 'moving is off')
+
+
+def status_answers():
+    return 'Access-Accept' in radclient('127.0.0.1:1812', 'status', config('local', 'secret'), {'Message-Authenticator': '0x00'})
+
+
 def test(db, a):
     c = customer(db, a.username)
-    out = radclient('127.0.0.1:1812', 'auth', config('local', 'secret'), {'User-Name': c['username'], 'User-Password': c['password'], 'Calling-Station-Id': c['mac_lock'] or '00:00:00:00:00:00'})
+    out = radclient('127.0.0.1:1812', 'auth', config('local', 'secret'), {'User-Name': c['username'] + '@sr', 'User-Password': c['password'], 'Calling-Station-Id': c['mac_lock'] or '00:00:00:00:00:00'})
     if 'Access-Accept' in out:
         print('ACCEPTED. The router would be told:')
         print('\n'.join('  ' + x.strip() for x in out.split('Received', 1)[1].splitlines()[1:] if ' = ' in x and 'Message-Authenticator' not in x))
@@ -560,6 +570,7 @@ def main():
     cmd('usage', usage, 'daily use for a customer', O('username'))
     cmd('disconnect', disconnect, 'disconnect a customer; their router dials in again', O('username'))
     cmd('test', test, 'try a login here, without the router', O('username'))
+    cmd('moving', moving, 'is it safe to let the router ask here first, while most customers are still on the other server')
     cmd('setting', setting, 'see or change settings', O('key', nargs='?'), O('value', nargs='?'))
     cmd('panel-user', panel_user, 'who may sign in to the web panel', O('action', choices=['list', 'add', 'password', 'enable', 'disable']), O('username', nargs='?'), O('--viewer', action='store_true', help='may look, but not change anything'))
     cmd('apply', apply_changes, 'give people online their new speed, or end what is over (runs by itself every minute)', O('--verbose', action='store_true'))
