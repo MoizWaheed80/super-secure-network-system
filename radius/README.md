@@ -14,7 +14,7 @@ _The picture shows made-up customers and numbers._
 | [`demo/`](demo/) | A panel with made-up customers. Open `demo/super-radius.html` in a browser |
 | [`website-reader/`](website-reader/) | The tool that listed the pages of our old panel |
 
-To see an older server version, open the list of tags and choose one, for example `radius-v2`.
+To see an older server version, open [the list of changes](https://github.com/MoizWaheed80/super-secure-network-system/commits/main) and choose one, for example "Radius version 2".
 
 **Where it stands (27 December 2026):** one test user is online through our server. All other customers are still on the old system and will move in small groups.
 
