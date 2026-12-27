@@ -10,6 +10,7 @@ _The picture shows made-up customers and numbers._
 
 | Folder | What is in it |
 |---|---|
+| [`versions/`](versions/) | One page for each version: what the version before had, what is new, and the problems |
 | [`server/`](server/) | The newest server and panel. FreeRADIUS, PostgreSQL and Python on Ubuntu 24.04, with scripts to run it on a Windows PC |
 | [`demo/`](demo/) | A panel with made-up customers. Open `demo/super-radius.html` in a browser |
 | [`website-reader/`](website-reader/) | The tool that listed the pages of our old panel |
