@@ -36,6 +36,8 @@
     side.querySelector('nav').innerHTML = String(h`${ORDER.map((i) => { const [key, ic, to] = items[i], name = say(key), open = opened.has(String(i)); if (!to || Array.isArray(to) && !to.length) return ''; return h`${SECTIONS[i] ? h`<h3>${SECTIONS[i]}</h3>` : ''}${Array.isArray(to) ? h`<div class="grp"><button class="tile" data-g="${i}" aria-expanded="${open}" title="${name}"><span>${icon(ic)}</span><b>${name}</b>${raw(String(icon('down')).replace('class="i"', 'class="i down"'))}</button><div class="sub" ${open ? '' : raw('hidden')}><b>${name}</b>${to.map(([r, l]) => h`<a href="#${r}" data-r="${r}">${say(l)}</a>`)}</div></div>` : h`<a class="tile" href="#${to}" data-r="${to}" title="${name}"><span>${icon(ic)}</span><b>${name}</b></a>`}`; })}`);
     by('who').innerHTML = String(h`${icon(m.role === 'manager' ? 'wallet' : 'tie')}<span><b>${m.username}</b><small>${m.role === 'manager' ? S.money(m.balance) : m.role_name}</small></span>`);
     by('dock').innerHTML = String(h`${DOCK().map((d) => (d ? h`<a href="#${d[0]}" data-r="${d[0]}"><span>${icon(d[1])}</span>${d[2]}</a>` : h`<button class="add" data-create aria-label="Add"><span>${icon('plus')}</span></button>`))}<button id="more"><span>${icon('menu')}</span>More</button>`);
+    let bar = by('seen'); if (m.seen_by && !bar) { bar = node(h`<div id="seen" role="status"><span></span><button class="btn">Back to my account</button></div>`); bar.querySelector('button').onclick = () => S.call('see-as', {}).then(() => { location.hash = 'managers'; location.reload(); }, (e) => toast(e.message, true)); view.prepend(bar); }
+    if (bar) { bar.hidden = !m.seen_by; bar.querySelector('span').textContent = `You see the app as ${m.username}. You can look, but not change anything.`; }
     mark();
   }
   /** Asks the server if customers can log in, and shows the answer in the header. */
@@ -72,7 +74,7 @@
   const applyLook = () => { const dark = look.theme === 'dark'; document.documentElement.dataset.theme = dark ? 'dark' : 'light'; by('look').replaceChildren(node(icon(dark ? 'sun' : 'moon'))); by('look').setAttribute('aria-label', dark ? 'Use light colors' : 'Use dark colors'); };
   by('look').onclick = () => { look.theme = look.theme === 'dark' ? 'light' : 'dark'; applyLook(); try { localStorage.setItem('sr-look', JSON.stringify(look)); } catch { /* not remembered */ } };
 
-  const ADDS = [['subscribers--new', 'adduser', 'User', 'users.add'], ['invoice--new', 'bill', 'Bill', 'bills.add'], ['managers--new', 'tie', 'Staff login', 'managers.edit'], ['packages--new', 'list', 'Profile', 'profiles.edit']];
+  const ADDS = [['subscribers--new', 'adduser', 'User', 'users.add'], ['invoice--new', 'bill', 'Bill', 'bills.add'], ['managers--new', 'tie', 'Manager or staff', 'managers.edit'], ['tickets--new', 'chat', 'Help request', 'tickets.edit'], ['packages--new', 'list', 'Profile', 'profiles.edit']];
   g.App = { adds: () => ADDS.filter((a) => S.can(a[3])), go(r) { if (location.hash === '#' + r) render(); else location.hash = r; }, refresh() { if (g.App.hold) { g.App.hold = false; return; } render(true); shell(); }, shell };
   applyLook(); g.startApp = () => { document.body.classList.remove('signin'); shell(); addEventListener('hashchange', () => render()); render(); health(); setInterval(health, 60000); };
 })(window);

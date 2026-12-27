@@ -48,14 +48,15 @@ def rows(db, sql, args=()):
 PERMS = {
     'Users': [('users.view', 'See users'), ('users.add', 'Add users'), ('users.edit', 'Change name, phone, address, notes and allowed device'), ('users.password', 'Change a user’s password'), ('users.renew', 'Renew a profile'),
               ('users.plan', 'Change a user’s profile without a charge'), ('users.date', 'Change the end date'), ('users.extend', 'Give free extra time'), ('users.network', 'Set a fixed address and number of devices'),
-              ('users.move', 'Move a user to another manager'), ('users.onoff', 'Turn users on and off'), ('users.disconnect', 'Disconnect users'), ('users.server', 'Move users between Daddy SAS and our server')],
-    'Profiles': [('profiles.view', 'See profiles and prices'), ('profiles.edit', 'Add and change profiles')],
+              ('users.move', 'Move a user to another manager'), ('users.onoff', 'Turn users on and off'), ('users.rename', 'Change usernames'), ('users.delete', 'Delete users and bring them back'), ('users.disconnect', 'Disconnect users'), ('users.server', 'Move users between Daddy SAS and our server')],
+    'Profiles': [('profiles.view', 'See profiles and prices'), ('profiles.edit', 'Add and change profiles'), ('profiles.prices', 'Set prices for managers and customers')],
     'Money': [('bills.view', 'See bills'), ('bills.add', 'Make bills'), ('bills.pay', 'Take payment for bills'), ('bills.cancel', 'Cancel bills'), ('renewals.view', 'See renewals'), ('renewals.refund', 'Give money back for a renewal'), ('sales.view', 'See sales, and the money each person took')],
-    'Staff': [('managers.view', 'See managers, their balance and money history'), ('managers.edit', 'Add and change staff logins below them'), ('managers.money', 'Add and take managers’ money')],
-    'System': [('reports.view', 'See connections, internet use and login tries'), ('log.view', 'See what people did'), ('routers.view', 'See routers'), ('settings.edit', 'Change settings')]}
+    'Staff': [('managers.view', 'See managers, their balance and money history'), ('managers.edit', 'Add, change and delete staff logins below them'), ('managers.money', 'Add and take managers’ money')],
+    'Help requests': [('tickets.view', 'See help requests'), ('tickets.edit', 'Write and answer help requests')],
+    'System': [('reports.view', 'See connections, internet use and login tries'), ('log.view', 'See what people did'), ('routers.view', 'See routers'), ('settings.edit', 'Change settings, offices and address groups')]}
 EVERY = [k for group in PERMS.values() for k, _ in group]
 OFFICE = {'users.server', 'profiles.edit', 'managers.money', 'settings.edit'}   # these touch everyone, so they never work for a manager or a manager's staff
-NEEDS = {'renewals.refund': 'renewals.view', 'bills.add': 'users.view', 'users.renew': 'profiles.view', 'users.add': 'profiles.view', 'users.plan': 'profiles.view'}
+NEEDS = {'renewals.refund': 'renewals.view', 'bills.add': 'users.view', 'users.renew': 'profiles.view', 'users.add': 'profiles.view', 'users.plan': 'profiles.view', 'profiles.prices': 'managers.view', 'tickets.edit': 'users.view'}
 
 
 def complete(perms):
@@ -74,7 +75,7 @@ def perms_of(u):
     return p - OFFICE if u['role'] == 'manager' or u['parent_id'] else p
 
 
-ACCOUNT = 'SELECT u.id, u.username, u.role, u.role_id, u.parent_id, u.perms, u.must_change, u.balance, u.debt, u.enabled, r.perms AS role_perms, r.name AS role_name FROM panel_users u LEFT JOIN roles r ON r.id = u.role_id'
+ACCOUNT = 'SELECT u.id, u.username, u.role, u.role_id, u.parent_id, u.perms, u.must_change, u.balance, u.debt, u.enabled, r.perms AS role_perms, r.name AS role_name FROM panel_users u LEFT JOIN roles r ON r.id = u.role_id'   # deleted people are left out by each caller
 ANYONE = ''   # everyone who signed in
 
 
@@ -135,18 +136,22 @@ LIVE = 'SELECT DISTINCT ON (o.username) o.username, host(o.ip) AS ip, o.mac, o.s
 def data(db, me, q):
     t, can = {'team': team(db, me)}, me['can']
     m = rows(db, 'SELECT id, username, full_name, role, balance, debt, email FROM panel_users WHERE id = %s', (boss(me) or me['id'],))[0]
-    out = {'now': dt.datetime.now(dt.timezone.utc), 'me': {**rows(db, 'SELECT id, username, full_name, role, balance, debt, email, must_change FROM panel_users WHERE id = %s', (me['id'],))[0], 'can': sorted(can), 'role_name': me['role_name'] or 'Admin', 'boss': m['id'] if boss(me) else None}}
+    out = {'now': dt.datetime.now(dt.timezone.utc), 'me': {**rows(db, 'SELECT id, username, full_name, role, balance, debt, email, must_change FROM panel_users WHERE id = %s', (me['id'],))[0], 'can': sorted(can), 'role_name': me['role_name'] or 'Admin', 'boss': m['id'] if boss(me) else None, 'seen_by': me.get('seen_by')}}
     if me['must_change']:
-        return {**out, 'users': [], 'online': [], 'profiles': [], 'team': [], 'nas': [], 'settings': {}, 'hours': [], 'roles': []}
+        return {**out, 'users': [], 'online': [], 'profiles': [], 'team': [], 'nas': [], 'settings': {}, 'hours': [], 'roles': [], 'sites': [], 'pools': [], 'prices': []}
     see = 'users.view' in can
     out['users'] = rows(db, f'''SELECT c.id, c.username, c.full_name, c.phone, c.address, c.notes, c.profile_id, c.manager_id, c.enabled, c.expires_at AS expiration, host(c.static_ip) AS static_ip,
-        c.mac_lock, c.max_sessions, c.created_at, c.moved_at IS NOT NULL AS moved, c.used_down, c.used_up, c.used_secs, c.extra_bytes, c.trial, c.points, coalesce(u.down_bytes, 0) AS today_dl, coalesce(u.up_bytes, 0) AS today_ul, coalesce(u.seconds, 0) AS today_secs, n.mode, n.allowed, n.rate
-        FROM customers c LEFT JOIN usage_daily u ON u.username = c.username AND u.day = current_date CROSS JOIN LATERAL plan_now(c.username) n WHERE {OWN} ORDER BY c.id''', t) if see else []
+        c.mac_lock, c.max_sessions, c.created_at, c.created_by, c.email, c.city, c.national_id, c.company, c.contract_id, c.site_id, c.auto_renew, c.moved_at IS NOT NULL AS moved, c.used_down, c.used_up, c.used_secs, c.extra_bytes, c.trial, c.points, coalesce(u.down_bytes, 0) AS today_dl, coalesce(u.up_bytes, 0) AS today_ul, coalesce(u.seconds, 0) AS today_secs, n.mode, n.allowed, n.rate
+        FROM customers c LEFT JOIN usage_daily u ON u.username = c.username AND u.day = current_date CROSS JOIN LATERAL plan_now(c.username) n WHERE c.deleted_at IS NULL AND {OWN} ORDER BY c.id''', t) if see else []
     out['online'] = rows(db, LIVE, t) if see else []
     out['profiles'] = rows(db, 'SELECT p.*, (SELECT count(*) FROM profile_rules r WHERE r.profile_id = p.id) AS rules FROM profiles p ORDER BY p.id') if 'profiles.view' in can else rows(db, 'SELECT id, name, enabled, kind FROM profiles ORDER BY id')
-    out['team'] = rows(db, 'SELECT u.id, u.username, u.role, u.role_id, r.name AS role_name, u.perms, u.enabled, u.parent_id, u.full_name, u.phone, u.email, u.notes, u.discount_rate, u.debt_limit, u.max_users, u.balance, u.debt, u.must_change, u.last_login, u.created_at FROM panel_users u LEFT JOIN roles r ON r.id = u.role_id WHERE %(team)s::int[] IS NULL OR u.id = ANY(%(team)s::int[]) ORDER BY u.id', t)
+    out['team'] = rows(db, 'SELECT u.id, u.username, u.role, u.role_id, r.name AS role_name, u.perms, u.enabled, u.parent_id, u.full_name, u.phone, u.email, u.address, u.company, u.site_id, u.points, u.created_by, u.notes, u.discount_rate, u.debt_limit, u.max_users, u.balance, u.debt, u.must_change, u.last_login, u.created_at FROM panel_users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.deleted_at IS NULL AND (%(team)s::int[] IS NULL OR u.id = ANY(%(team)s::int[])) ORDER BY u.id', t)
     if 'managers.view' not in can:   # only names, to show whose customer someone is
         out['team'] = [{k: m[k] for k in ('id', 'username', 'role', 'parent_id')} for m in out['team']]
+    out['sites'] = rows(db, 'SELECT id, name FROM sites ORDER BY name')
+    out['pools'] = rows(db, "SELECT p.id, p.name, host(p.first_ip) AS first_ip, host(p.last_ip) AS last_ip, p.last_ip - p.first_ip + 1 AS size, (SELECT count(*) FROM sessions s WHERE s.stopped_at IS NULL AND s.ip BETWEEN p.first_ip AND p.last_ip) AS used FROM ip_pools p ORDER BY p.name") if can & {'settings.edit', 'profiles.edit'} else []
+    # What each customer pays can differ by manager, so the pages show these and not the price in the profile.
+    out['prices'] = rows(db, f'SELECT x.manager_id, x.profile_id, l.user_price FROM (SELECT DISTINCT c.manager_id, c.profile_id FROM customers c WHERE c.deleted_at IS NULL AND {OWN}) x CROSS JOIN LATERAL list_price(x.manager_id, x.profile_id) l', t) if see and 'profiles.view' in can else []
     out['nas'] = rows(db, 'SELECT n.id, n.nasname, n.shortname, n.coa_port, (SELECT max(updated_at) FROM sessions WHERE nas = n.nasname::inet) AS last_report FROM nas n ORDER BY n.id')
     out['settings'] = {r['key']: r['value'] for r in rows(db, 'SELECT key, value FROM settings')} if 'settings.edit' in can else {}
     out['moving'] = bool(rows(db, "SELECT 1 FROM settings WHERE key = 'moving' AND value = '1'"))
@@ -270,7 +275,7 @@ def drop(db, names, elsewhere=False):
 
 
 def names_of(db, me, chosen):
-    found = rows(db, f'SELECT c.id, c.username, c.enabled, c.expires_at, c.profile_id, c.manager_id, c.used_down, c.used_up, c.used_secs, c.extra_bytes, c.trial, c.points, host(c.static_ip) AS static_ip, c.max_sessions, c.password, (SELECT mode FROM plan_now(c.username)) AS mode FROM customers c WHERE c.id = ANY(%(ids)s) AND {OWN} ORDER BY c.id FOR UPDATE', {'ids': chosen, 'team': team(db, me)})
+    found = rows(db, f'SELECT c.id, c.username, c.enabled, c.expires_at, c.profile_id, c.manager_id, c.used_down, c.used_up, c.used_secs, c.extra_bytes, c.trial, c.points, host(c.static_ip) AS static_ip, c.max_sessions, c.site_id, c.password, (SELECT mode FROM plan_now(c.username)) AS mode FROM customers c WHERE c.id = ANY(%(ids)s) AND c.deleted_at IS NULL AND {OWN} ORDER BY c.id FOR UPDATE', {'ids': chosen, 'team': team(db, me)})
     if len(found) != len(set(chosen)):
         raise Bad('Some of these users were deleted. Reload the page and choose again.')
     return found
@@ -291,8 +296,8 @@ def summary(found):
 def save_user(db, me, b):
     if not me['can'] & ({'users.edit', 'users.plan', 'users.network', 'users.onoff', 'users.password', 'users.date', 'users.move'} if b.get('id') else {'users.add'}):
         raise Bad('Your account may not change users. Ask the main admin.', 403)
-    v = dict(full_name=text(b, 'full_name'), phone=text(b, 'phone', 40), address=text(b, 'address', 300), notes=text(b, 'notes', 2000),
-             profile_id=number(b, 'profile_id', 'Profile', 1, 2**31 - 1), max_sessions=number(b, 'max_sessions', 'Devices at the same time', 1, 50), enabled=b.get('enabled') is True)
+    v = dict(full_name=text(b, 'full_name'), phone=text(b, 'phone', 40), address=text(b, 'address', 300), notes=text(b, 'notes', 2000), email=text(b, 'email'), city=text(b, 'city', 100), national_id=text(b, 'national_id', 40), company=text(b, 'company'), contract_id=text(b, 'contract_id', 100),
+             site_id=office(db, b), auto_renew=b.get('auto_renew') is True, profile_id=number(b, 'profile_id', 'Profile', 1, 2**31 - 1), max_sessions=number(b, 'max_sessions', 'Devices at the same time', 1, 50), enabled=b.get('enabled') is True)
     can, mine = me['can'], boss(me)
     try:
         v['static_ip'] = str(ipaddress.IPv4Address(text(b, 'static_ip', 40))) if text(b, 'static_ip', 40) else None
@@ -304,7 +309,7 @@ def save_user(db, me, b):
         raise Bad('The device number is not right. Write it like AA:BB:CC:00:11:22.')
     if 'users.move' in can and 'manager_id' in b:
         v['manager_id'] = number(b, 'manager_id', 'Owner', 0, 2**31 - 1) or None
-        if v['manager_id'] and not rows(db, "SELECT 1 FROM panel_users WHERE id = %(id)s AND role = 'manager' AND (%(team)s::int[] IS NULL OR id = ANY(%(team)s::int[]))", {'id': v['manager_id'], 'team': team(db, me)}):
+        if v['manager_id'] and not rows(db, "SELECT 1 FROM panel_users WHERE id = %(id)s AND role = 'manager' AND deleted_at IS NULL AND (%(team)s::int[] IS NULL OR id = ANY(%(team)s::int[]))", {'id': v['manager_id'], 'team': team(db, me)}):
             raise Bad('Choose a manager for this user.')
         if mine and not v['manager_id']:
             raise Bad('Choose a manager for this user.')
@@ -324,7 +329,7 @@ def save_user(db, me, b):
     if b.get('id'):
         old = names_of(db, me, [number(b, 'id', 'User', 1, 2**31 - 1)])[0]
         # Each part of the form belongs to its own tick. A part this person may not change stays as it is.
-        for tick, keys in {'users.plan': ('profile_id',), 'users.network': ('max_sessions', 'static_ip'), 'users.onoff': ('enabled',), 'users.edit': ('full_name', 'phone', 'address', 'notes', 'mac_lock')}.items():
+        for tick, keys in {'users.plan': ('profile_id',), 'users.network': ('max_sessions', 'static_ip'), 'users.onoff': ('enabled',), 'users.renew': ('auto_renew',), 'users.edit': ('full_name', 'phone', 'address', 'notes', 'mac_lock', 'email', 'city', 'national_id', 'company', 'contract_id', 'site_id')}.items():
             if tick not in can:
                 for k in keys:
                     v.pop(k, None)
@@ -333,7 +338,7 @@ def save_user(db, me, b):
         if not v:
             raise Bad('Your account may not change users. Ask the main admin.', 403)
         if v.get('profile_id', old['profile_id']) != old['profile_id']:
-            allowed_profile(db, v['profile_id'], v.get('manager_id', old['manager_id']))
+            allowed_profile(db, v['profile_id'], v.get('manager_id', old['manager_id']), v.get('site_id', old['site_id']))
             v.update(used_down=0, used_up=0, used_secs=0, extra_bytes=0, trial=False)   # another profile has other limits, so its counting starts again
         db.execute('UPDATE customers SET ' + ', '.join(f'{k} = %s' for k in v) + ' WHERE id = %s', [*v.values(), old['id']])
         changed = [w for k, w in {'profile_id': 'profile', 'expires_at': 'end date', 'manager_id': 'manager', 'static_ip': 'fixed address', 'max_sessions': 'number of devices', 'enabled': 'on or off', 'password': 'password'}.items() if k in v and v[k] != old[k]]
@@ -347,11 +352,9 @@ def save_user(db, me, b):
         v['manager_id'] = mine
     if 'users.network' not in can:
         v.update(static_ip=None, max_sessions=1)
-    if v.get('manager_id'):
-        limit = rows(db, 'SELECT username, max_users, (SELECT count(*) FROM customers WHERE manager_id = p.id) AS n FROM panel_users p WHERE id = %s FOR UPDATE', (v['manager_id'],))[0]
-        if limit['max_users'] and limit['n'] >= limit['max_users']:
-            raise Bad(f"{limit['username']} may have {limit['max_users']} users, and has {limit['n']}. An admin can raise this number.")
-    p = allowed_profile(db, v['profile_id'], v.get('manager_id'))
+    v['created_by'] = me['username']
+    room(db, v.get('manager_id'))
+    p = allowed_profile(db, v['profile_id'], v.get('manager_id'), v['site_id'])
     if not v.get('expires_at') and p['free_hours']:   # the free start that the profile gives a new customer
         v.update(expires_at=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=p['free_hours']), trial=True)
     elif 'expires_at' not in v:   # someone who may not set the date: the customer connects after the first renewal
@@ -361,12 +364,25 @@ def save_user(db, me, b):
     return {'id': new}
 
 
-def allowed_profile(db, profile_id, manager_id):
+def room(db, manager_id, more=1):
+    """Stops when this manager would have more users than they may."""
+    m = manager_id and rows(db, 'SELECT username, max_users, (SELECT count(*) FROM customers WHERE manager_id = p.id AND deleted_at IS NULL) AS n FROM panel_users p WHERE id = %s FOR UPDATE', (manager_id,))[0]
+    if m and m['max_users'] and m['n'] + more > m['max_users']:
+        raise Bad(f"{m['username']} may have {m['max_users']} users, and has {m['n']}. An admin can raise this number.")
+
+
+def office(db, b):
+    n = b.get('site_id') and number(b, 'site_id', 'Office', 0, 2**31 - 1) or None
+    if n and not rows(db, 'SELECT 1 FROM sites WHERE id = %s', (n,)):
+        raise Bad('This office was deleted. Choose another one.')
+    return n
+
+
+def allowed_profile(db, profile_id, manager_id, site_id=None):
     p = rows(db, 'SELECT * FROM profiles WHERE id = %s', (profile_id,))
     if not p:
         raise Bad('This profile was deleted. Reload the page.')
-    m = rows(db, 'SELECT id, username FROM panel_users WHERE id = %s', (manager_id,)) if manager_id else []
-    billing.check_sale(p[0], m and m[0]['id'], m and m[0]['username'])
+    billing.check_sale(db, p[0], manager_id, site_id)
     return p[0]
 
 
@@ -382,6 +398,9 @@ def extend(db, me, b):
     ended = [f['username'] for f in found if f['mode'] == 'ended']
     # Unused time is kept: before expiry it adds to the old date, after expiry it starts now.
     db.execute(f"UPDATE customers SET expires_at = greatest(expires_at, now()) + make_interval({unit} => %s) WHERE id = ANY(%s)", (n, [f['id'] for f in found]))
+    why = text(b, 'reason', 300)
+    for f in found:
+        db.execute('INSERT INTO extra_time (customer_id, amount, unit, reason, who) VALUES (%s, %s, %s, %s, %s)', (f['id'], n, unit, why, me['username']))
     note(db, me, 'Extended without charge', f"{n} {unit}: {summary(found)}")
     return {'count': len(found), 'drop': ended}   # someone on the expired pool must reconnect to get their speed back
 
@@ -395,7 +414,7 @@ def quote(db, me, b):
             m = charged.setdefault(q['manager']['id'], {'manager': q['manager']['username'], 'balance': q['manager']['balance'] if see else None, 'cost': Decimal(0), 'loan': Decimal(0)}); m['cost'] += q['cost']; m['loan'] += q['loan']
     p = lines[0]['profile']
     return {'count': len(lines), 'total': sum(q['user'] for q in lines), 'until': lines[0]['until'] if len(lines) == 1 else None, 'charged': list(charged.values()), 'points': lines[0]['customer']['points'],
-            'profile': {k: p[k] for k in ('price', 'max_price', 'points', 'points_price', 'kind', 'pay_days', 'limit_time')} if len(lines) == 1 else None}
+            'profile': {'price': lines[0]['normal'], **{k: p[k] for k in ('max_price', 'points', 'points_price', 'kind', 'pay_days', 'limit_time')}} if len(lines) == 1 else None}
 
 
 def sell_price(b):
@@ -480,8 +499,9 @@ def save_role(db, me, b):
         raise Bad('Only an admin can change roles.', 403)
     n = b.get('id') and number(b, 'id', 'Role', 1, 2**31 - 1)
     if b.get('delete') is True:
-        if rows(db, 'SELECT 1 FROM panel_users WHERE role_id = %s', (n,)):
+        if rows(db, 'SELECT 1 FROM panel_users WHERE role_id = %s AND deleted_at IS NULL', (n,)):
             raise Bad('Some people still have this role. Give them another role first.')
+        db.execute('UPDATE panel_users SET role_id = NULL WHERE role_id = %s AND deleted_at IS NOT NULL', (n,))   # the database gives them a ready-made one
         gone = rows(db, 'DELETE FROM roles WHERE id = %s AND key IS NULL RETURNING name', (n,))
         if not gone:
             raise Bad('This ready-made role cannot be deleted. You can change its ticks.')
@@ -500,16 +520,33 @@ def save_role(db, me, b):
     note(db, me, 'Role saved', name); return {'id': n}
 
 
+def account_of(db, me, n):
+    """A staff login that this person may change: below them, and with no ticks that they do not have."""
+    mine, old = team(db, me), rows(db, ACCOUNT + ' WHERE u.id = %s AND u.deleted_at IS NULL FOR UPDATE OF u', (n,))
+    if not old or mine is not None and n not in mine:
+        raise Bad('This account does not exist.', 404)
+    if me['role'] != 'admin' and (n == me['id'] or n == boss(me) or old[0]['role'] == 'admin' or not perms_of(old[0]) <= me['can']):
+        raise Bad('This person can do more than you, so you cannot change their account. Ask the main admin.', 403)
+    return old[0]
+
+
+def login_name(b, key='username'):
+    name = text(b, key, 60, 'Username').lower()
+    if '@' in name:
+        raise Bad('Write the email in its own box. The username cannot have @ in it.')
+    return name
+
+
 @route(POST, 'account', 'managers.edit')
 def save_account(db, me, b):
     admin, mine, n = me['role'] == 'admin', team(db, me), b.get('id') and number(b, 'id', 'Account', 1, 2**31 - 1)
-    old = rows(db, ACCOUNT + ' WHERE u.id = %s FOR UPDATE OF u', (n,)) if n else []
-    if n and (not old or mine is not None and n not in mine):
-        raise Bad('This account does not exist.', 404)
+    old = []
+    if n:
+        old = [account_of(db, me, n)]
     old = old and old[0]
-    if not admin and old and (n == me['id'] or n == boss(me) or old['role'] == 'admin' or not perms_of(old) <= me['can']):
-        raise Bad('This person can do more than you, so you cannot change their account. Ask the main admin.', 403)
-    v = {'full_name': text(b, 'full_name'), 'phone': text(b, 'phone', 40), 'notes': text(b, 'notes', 1000), 'enabled': b.get('enabled') is True, 'must_change': b.get('must_change') is True}
+    v = {'address': text(b, 'address', 300), 'company': text(b, 'company'), 'full_name': text(b, 'full_name'), 'phone': text(b, 'phone', 40), 'notes': text(b, 'notes', 1000), 'enabled': b.get('enabled') is True, 'must_change': b.get('must_change') is True}
+    if admin and 'site_id' in b:
+        v['site_id'] = office(db, b)
     v['email'] = (text(b, 'email', 200) or '').lower() or None
     if v['email'] and not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', v['email']):
         raise Bad('The email is not right. Write it like name@example.com.')
@@ -523,7 +560,7 @@ def save_account(db, me, b):
     if v['role'] == 'admin' and not admin:
         raise Bad('Only an admin can make another admin.', 403)
     v['parent_id'] = None if v['role'] == 'admin' else number(b, 'parent_id', 'Works under', 0, 2**31 - 1) or boss(me)
-    if v['parent_id'] and (not rows(db, "SELECT 1 FROM panel_users WHERE id = %s AND role = 'manager'", (v['parent_id'],)) or mine is not None and v['parent_id'] not in mine):
+    if v['parent_id'] and (not rows(db, "SELECT 1 FROM panel_users WHERE id = %s AND role = 'manager' AND deleted_at IS NULL", (v['parent_id'],)) or mine is not None and v['parent_id'] not in mine):
         raise Bad('Choose the manager they work under.')
     if not admin and not perms_of({**v, 'role_perms': r[0]['perms']}) <= me['can']:
         raise Bad('You can only give ticks that you have yourself. Choose fewer ticks or another role.', 403)
@@ -537,14 +574,12 @@ def save_account(db, me, b):
     if not n:
         if not password:
             raise Bad('Password is empty.')
-        v['username'] = text(b, 'username', 60, 'Username').lower()
-        if '@' in v['username']:
-            raise Bad('Write the email in its own box. The username cannot have @ in it.')
+        v.update(username=login_name(b), created_by=me['username'])
         db.execute(f"INSERT INTO panel_users ({', '.join(v)}) VALUES ({', '.join(['%s'] * len(v))}) RETURNING id", list(v.values())); n = db.fetchone()['id']
         note(db, me, 'Account added', v['username']); return {'id': n}
     if n == me['id'] and (v['role'] != 'admin' or not v['enabled']):
         raise Bad('You cannot take away your own admin access.')
-    if old['role'] == 'manager' and v['role'] != 'manager' and (old['balance'] or old['debt'] or rows(db, 'SELECT 1 FROM customers WHERE manager_id = %s UNION SELECT 1 FROM panel_users WHERE parent_id = %s', (n, n))):
+    if old['role'] == 'manager' and v['role'] != 'manager' and (old['balance'] or old['debt'] or rows(db, 'SELECT 1 FROM customers WHERE manager_id = %s AND deleted_at IS NULL UNION SELECT 1 FROM panel_users WHERE parent_id = %s AND deleted_at IS NULL', (n, n))):
         raise Bad('This manager still has users, staff or money. Move or clear those first.')
     if v['parent_id'] and rows(db, 'WITH RECURSIVE t AS (SELECT id FROM panel_users WHERE id = %s UNION SELECT p.id FROM panel_users p JOIN t ON p.parent_id = t.id) SELECT 1 FROM t WHERE id = %s', (n, v['parent_id'])):
         raise Bad('A manager cannot be placed under themselves.')
@@ -557,7 +592,7 @@ def save_account(db, me, b):
 @route(POST, 'money', 'managers.money')
 def manager_money(db, me, b):
     n, kind, amount = number(b, 'id', 'Manager', 1, 2**31 - 1), b.get('kind'), billing.money(str(number(b, 'amount', 'Amount', 0.01, 99_999_999, whole=False)))
-    m = rows(db, "SELECT username FROM panel_users WHERE id = %s AND role = 'manager'", (n,))
+    m = rows(db, "SELECT username FROM panel_users WHERE id = %s AND role = 'manager' AND deleted_at IS NULL", (n,))
     if not m:
         raise Bad('Choose a manager.')
     moves = {'deposit': ('Deposit', amount, 0), 'loan': ('Deposit on credit', amount, amount), 'withdraw': ('Withdrawal', -amount, 0), 'debt': ('Debt paid', Decimal(0), -amount)}
@@ -632,7 +667,7 @@ def save_profile(db, me, b):
         p = rows(db, 'SELECT name FROM profiles WHERE id = %s', (n,))
         if not p:
             raise Bad('This profile was already deleted.', 404)
-        if rows(db, 'SELECT 1 FROM customers WHERE profile_id = %(id)s UNION ALL SELECT 1 FROM activations WHERE profile_id = %(id)s UNION ALL SELECT 1 FROM profiles WHERE next_profile_id = %(id)s LIMIT 1', {'id': n}):
+        if rows(db, 'SELECT 1 FROM customers WHERE profile_id = %(id)s UNION ALL SELECT 1 FROM activations WHERE profile_id = %(id)s UNION ALL SELECT 1 FROM profiles WHERE %(id)s IN (next_profile_id, quota_next_profile_id, daily_next_profile_id) AND id <> %(id)s LIMIT 1', {'id': n}):
             raise Bad('This profile is in use or was sold before, so it stays for your records. Turn it off instead.')
         db.execute('DELETE FROM profiles WHERE id = %s', (n,)); note(db, me, 'Profile deleted', p[0]['name']); return {}
     if 'enabled' in b and len(b) == 2:   # only the switch
@@ -652,10 +687,12 @@ def save_profile(db, me, b):
              daily_down=size('daily_down', 'Download in a day', MB), daily_up=size('daily_up', 'Upload in a day', MB), daily_total=size('daily_total', 'Total data in a day', MB), daily_secs=size('daily_secs', 'Online minutes in a day', 60),
              daily_then=b.get('daily_then'), slow_down_kbps=number(b, 'slow_down_kbps', 'Slow download', 0, KBPS), slow_up_kbps=number(b, 'slow_up_kbps', 'Slow upload', 0, KBPS),
              pool=text(b, 'pool', 100), address_list=text(b, 'address_list', 100), qos_in=text(b, 'qos_in', 100), qos_out=text(b, 'qos_out', 100), expired_pool=text(b, 'expired_pool', 100), next_profile_id=number(b, 'next_profile_id', 'Profile after the end', 0, 2**31 - 1) or None,
+             quota_next_profile_id=number(b, 'quota_next_profile_id', 'Profile after the data is used', 0, 2**31 - 1) or None, daily_next_profile_id=number(b, 'daily_next_profile_id', 'Profile after a daily limit', 0, 2**31 - 1) or None,
+             quota_then=b.get('quota_then'), pool_mode=b.get('pool_mode'), ignore_static_ip=on('ignore_static_ip'), in_portal=on('in_portal'), site_id=office(db, b), is_private=on('is_private'),
              allowed_managers=b.get('allowed_managers') or [], allow_loan=on('allow_loan'), allow_refund=on('allow_refund'), points=number(b, 'points', 'Points for a renewal', 0, 1_000_000), points_price=number(b, 'points_price', 'Points needed', 0, 100_000_000),
              free_hours=number(b, 'free_hours', 'Free hours', 0, 8784), free_bytes=size('free_bytes', 'Free data', GB), free_secs=size('free_secs', 'Free online hours', 3600))
-    if v['kind'] not in ('Prepaid', 'Postpaid', 'Expired') or v['daily_then'] not in ('stop', 'slow'):
-        raise Bad('Choose the type, and what happens at the daily limit.')
+    if v['kind'] not in ('Prepaid', 'Postpaid', 'Expired') or v['daily_then'] not in ('stop', 'slow', 'profile') or v['quota_then'] not in ('same', 'stop', 'profile') or v['pool_mode'] not in ('router', 'server'):
+        raise Bad('Choose the type, who gives the address, and what happens at each limit.')
     if v['period_amount'] > 366 and v['period_unit'] != 'hours':
         raise Bad('Lasts for must be from 1 to 366.')
     if v['daily_then'] == 'slow' and (v['daily_down'] or v['daily_up'] or v['daily_total'] or v['daily_secs']) and not (v['slow_down_kbps'] and v['slow_up_kbps']):
@@ -669,8 +706,18 @@ def save_profile(db, me, b):
     a = v['allowed_managers']
     if not isinstance(a, list) or not all(type(i) is int for i in a) or len(rows(db, "SELECT id FROM panel_users WHERE id = ANY(%s) AND role = 'manager'", (a,))) != len(set(a)):
         raise Bad('Choose the managers again.')
-    if v['next_profile_id'] and (v['next_profile_id'] == n or not rows(db, 'SELECT 1 FROM profiles WHERE id = %s', (v['next_profile_id'],))):
-        raise Bad('Choose another profile for after the end.')
+    if not v['is_private']:
+        v['allowed_managers'] = []
+    for k, when in (('quota_next_profile_id', 'quota_then'), ('daily_next_profile_id', 'daily_then')):
+        if v[when] != 'profile':
+            v[k] = None
+        elif not v[k]:
+            raise Bad('Choose the profile that people move to when a limit is reached.')
+    for k in ('next_profile_id', 'quota_next_profile_id', 'daily_next_profile_id'):
+        if v[k] and (v[k] == n or not rows(db, 'SELECT 1 FROM profiles WHERE id = %s', (v[k],))):
+            raise Bad('A profile cannot move people to itself, or to one that was deleted. Choose another profile.')
+    if v['pool_mode'] == 'server' and not rows(db, 'SELECT 1 FROM ip_pools WHERE name = %s', (v['pool'],)):
+        raise Bad('Choose one of our own address groups. You can add one under Settings, Address groups.')
     if n:
         db.execute('UPDATE profiles SET ' + ', '.join(f'{k} = %s' for k in v) + ' WHERE id = %s', [*v.values(), n])
         if not db.rowcount:
@@ -740,6 +787,362 @@ def save_attribute(db, me, b):
     return part(db, me, 'profile_attributes', b, dict(attribute=a, value=value, enabled=b.get('enabled') is True), 'Router setting')
 
 
+# ---- deleting, new usernames, and changing many users at once ----
+
+@route(POST, 'rename-user', 'users.rename')
+def rename_user(db, me, b):
+    u, new = names_of(db, me, [number(b, 'id', 'User', 1, 2**31 - 1)])[0], text(b, 'name', 100, 'Username').lower()
+    if rows(db, 'SELECT 1 FROM customers WHERE username = %s AND id <> %s', (new, u['id'])):
+        raise Bad('That username is already in use. Choose another one.', 409)
+    if new != u['username']:
+        db.execute('SELECT rename_customer(%s, %s)', (u['id'], new)); note(db, me, 'Username changed', f"{u['username']} is now {new}")
+    return {}
+
+
+@route(POST, 'delete-user', 'users.delete')
+def delete_user(db, me, b):
+    """Hides users and stops their internet. They can be brought back, and bills and renewals always stay."""
+    found = names_of(db, me, ids(b))
+    for f in found:
+        db.execute('UPDATE customers SET deleted_at = now(), deleted_by = %s, deleted_name = username, deleted_on = enabled, enabled = false, moved_at = NULL WHERE id = %s', (me['username'], f['id']))
+        db.execute('SELECT rename_customer(%s, %s)', (f['id'], f"{f['username']} (deleted {f['id']})"))   # frees the username
+    note(db, me, 'User deleted', summary(found))
+    return {'count': len(found), 'drop': [f"{f['username']} (deleted {f['id']})" for f in found]}
+
+
+def gone(db, me, b):
+    r = rows(db, f'SELECT c.id, c.username, c.deleted_name, c.deleted_on, c.manager_id FROM customers c WHERE c.id = ANY(%(ids)s) AND c.deleted_at IS NOT NULL AND {OWN} FOR UPDATE', {'ids': ids(b), 'team': team(db, me)})
+    if not r:
+        raise Bad('These users are not in the deleted list any more. Reload the page.', 404)
+    return r
+
+
+@route(GET, 'deleted', 'users.delete')
+def deleted(db, me, q):
+    return rows(db, f'''SELECT c.id, c.deleted_name AS username, c.full_name, c.phone, p.name AS profile, m.username AS manager, c.deleted_at, c.deleted_by, EXISTS (SELECT 1 FROM invoices WHERE customer_id = c.id) OR EXISTS (SELECT 1 FROM activations WHERE customer_id = c.id) AS records
+        FROM customers c JOIN profiles p ON p.id = c.profile_id LEFT JOIN panel_users m ON m.id = c.manager_id WHERE c.deleted_at IS NOT NULL AND {OWN} ORDER BY c.deleted_at DESC''', {'team': team(db, me)})
+
+
+@route(POST, 'restore-user', 'users.delete')
+def restore_user(db, me, b):
+    found = gone(db, me, b)
+    for f in found:
+        if rows(db, 'SELECT 1 FROM customers WHERE username = %s', (f['deleted_name'],)):
+            raise Bad(f"The username {f['deleted_name']} is used by someone else now. Change that one first. Nobody was brought back.", 409)
+        room(db, f['manager_id'])
+        db.execute('SELECT rename_customer(%s, %s)', (f['id'], f['deleted_name']))
+        db.execute('UPDATE customers SET deleted_at = NULL, deleted_by = NULL, deleted_name = NULL, enabled = deleted_on WHERE id = %s', (f['id'],))
+    note(db, me, 'User brought back', ', '.join(f['deleted_name'] for f in found)); return {'count': len(found)}
+
+
+@route(POST, 'erase-user', 'users.delete')
+def erase_user(db, me, b):
+    found = gone(db, me, b)
+    keep = {r['customer_id'] for r in rows(db, 'SELECT customer_id FROM invoices WHERE customer_id = ANY(%(i)s) UNION SELECT customer_id FROM activations WHERE customer_id = ANY(%(i)s)', {'i': [f['id'] for f in found]})}
+    if keep:
+        raise Bad(f"{next(f['deleted_name'] for f in found if f['id'] in keep)} has bills or renewals, so they stay in this list for your records. Nobody was removed.")
+    for f in found:
+        db.execute('SELECT erase_customer(%s)', (f['id'],))
+    note(db, me, 'User removed for ever', ', '.join(f['deleted_name'] for f in found)); return {'count': len(found)}
+
+
+@route(POST, 'users-change', ANYONE)
+def users_change(db, me, b):
+    """One change for many users: the profile, the manager, the office, renewing by itself, or the device lock."""
+    kinds = {'profile': 'users.plan', 'manager': 'users.move', 'office': 'users.edit', 'auto': 'users.renew', 'lock': 'users.edit', 'unlock': 'users.edit'}
+    kind = b.get('kind')
+    if kind not in kinds:
+        raise Bad('Choose what to change.')
+    need(me, kinds[kind]); found = names_of(db, me, ids(b)); them, out = [f['id'] for f in found], {}
+    if kind == 'profile':
+        n = number(b, 'value', 'Profile', 1, 2**31 - 1); found = [f for f in found if f['profile_id'] != n]
+        for m, s in {(f['manager_id'], f['site_id']) for f in found}:
+            p = allowed_profile(db, n, m, s)
+        if found:
+            db.execute('UPDATE customers SET profile_id = %s, used_down = 0, used_up = 0, used_secs = 0, extra_bytes = 0, trial = false WHERE id = ANY(%s)', (n, [f['id'] for f in found])); what = 'Profile changed to ' + p['name']
+    elif kind == 'manager':
+        n = number(b, 'value', 'Manager', 0, 2**31 - 1) or None; t = team(db, me)
+        m = n and rows(db, "SELECT username FROM panel_users WHERE id = %s AND role = 'manager' AND deleted_at IS NULL", (n,))
+        if n and (not m or t is not None and n not in t) or not n and boss(me):
+            raise Bad('Choose a manager.')
+        found = [f for f in found if f['manager_id'] != n]; room(db, n, len(found))
+        db.execute('UPDATE customers SET manager_id = %s WHERE id = ANY(%s)', (n, them)); what = 'Moved to ' + (m[0]['username'] if m else 'the main office')
+    elif kind == 'office':
+        db.execute('UPDATE customers SET site_id = %s WHERE id = ANY(%s)', (office(db, {'site_id': b.get('value')}), them)); what = 'Office changed'
+    elif kind == 'auto':
+        db.execute('UPDATE customers SET auto_renew = %s WHERE id = ANY(%s)', (b.get('value') is True, them)); what = 'Renew by itself ' + ('on' if b.get('value') is True else 'off')
+    elif kind == 'lock':
+        done = {r['username'] for r in rows(db, 'UPDATE customers c SET mac_lock = o.mac FROM (SELECT DISTINCT ON (username) username, mac FROM online WHERE mac IS NOT NULL ORDER BY username, started_at DESC) o WHERE o.username = c.username AND c.id = ANY(%s) RETURNING c.username', (them,))}
+        found = [f for f in found if f['username'] in done]; what = 'Locked to their device'
+        if not found:
+            raise Bad('None of these users is online now, so we do not know their device. Try again when they are online.')
+    else:
+        db.execute('UPDATE customers SET mac_lock = NULL WHERE id = ANY(%s)', (them,)); what = 'Device lock removed'
+    if found:
+        note(db, me, what, summary(found))
+    return {**out, 'count': len(found)}
+
+
+@route(GET, 'history', 'log.view')
+def history(db, me, q):
+    """What people did with one user, under their name now and before."""
+    r = rows(db, f'SELECT c.username FROM customers c WHERE c.id = %(id)s AND {OWN}', {'id': int(q.get('id', 0)), 'team': team(db, me)})
+    if not r:
+        raise Bad('This user does not exist.', 404)
+    names = [r[0]['username']]
+    for _ in range(10):
+        old = rows(db, "SELECT split_part(detail, ' is now ', 1) AS n FROM panel_log WHERE event = 'Username changed' AND split_part(detail, ' is now ', 2) = %s ORDER BY id DESC LIMIT 1", (names[-1],))
+        if not old or old[0]['n'] in names:
+            break
+        names.append(old[0]['n'])
+    pattern = '(^|[ ,])(' + '|'.join(re.escape(n) for n in names) + ')($|[ ,:])'
+    return rows(db, 'SELECT id, at, who, event, detail FROM panel_log WHERE detail ~ %s ORDER BY id DESC LIMIT 1000', (pattern,))
+
+
+@route(GET, 'user-renewals', 'renewals.view')
+def user_renewals(db, me, q):
+    return rows(db, f"""SELECT a.id, a.at, a.customer_id, c.username, p.name AS profile, m.username AS manager, a.user_price, a.cost, a.loan, a.points, a.old_expires_at, a.new_expires_at, a.created_by, a.refunded_at
+        FROM activations a JOIN customers c ON c.id = a.customer_id JOIN profiles p ON p.id = a.profile_id LEFT JOIN panel_users m ON m.id = a.manager_id WHERE a.customer_id = %(id)s AND {OWN} ORDER BY a.id DESC""", {'id': int(q.get('id', 0)), 'team': team(db, me)})
+
+
+@route(GET, 'extra-time', 'renewals.view')
+def extra_time(db, me, q):
+    return rows(db, f'SELECT x.id, x.at, x.customer_id, c.username, x.amount, x.unit, x.reason, x.who FROM extra_time x JOIN customers c ON c.id = x.customer_id WHERE {OWN} ORDER BY x.id DESC LIMIT 5000', {'team': team(db, me)})
+
+
+# ---- managers ----
+
+@route(POST, 'rename-account', 'managers.edit')
+def rename_staff(db, me, b):
+    u, new = account_of(db, me, number(b, 'id', 'Account', 1, 2**31 - 1)), login_name(b, 'name')
+    if rows(db, 'SELECT 1 FROM panel_users WHERE username = %s AND id <> %s', (new, u['id'])):
+        raise Bad('That username is already in use. Choose another one.', 409)
+    if new != u['username']:
+        db.execute('SELECT rename_account(%s, %s)', (u['id'], new)); note(db, {**me, 'username': new if u['id'] == me['id'] else me['username']}, 'Staff username changed', f"{u['username']} is now {new}")
+    return {}
+
+
+@route(POST, 'delete-account', 'managers.edit')
+def delete_account(db, me, b):
+    """The login goes. Their users and staff go to move_to, and their money history stays."""
+    u, to = account_of(db, me, number(b, 'id', 'Account', 1, 2**31 - 1)), number(b, 'move_to', 'New manager', 0, 2**31 - 1) or None
+    if u['id'] == me['id']:
+        raise Bad('You cannot delete your own login.')
+    if u['balance'] or u['debt']:
+        raise Bad(f"{u['username']} has {billing.pkr(u['balance'])} and owes {billing.pkr(u['debt'])}. Take the money back or mark it as paid first, then delete.")
+    below = {r['id'] for r in rows(db, 'WITH RECURSIVE t AS (SELECT id FROM panel_users WHERE id = %s UNION SELECT p.id FROM panel_users p JOIN t ON p.parent_id = t.id) SELECT id FROM t', (u['id'],))}
+    people = [r['id'] for r in rows(db, 'SELECT id FROM customers WHERE manager_id = %s AND deleted_at IS NULL', (u['id'],))]
+    staff = rows(db, 'SELECT 1 FROM panel_users WHERE parent_id = %s AND deleted_at IS NULL', (u['id'],))
+    if people or staff:
+        mine = team(db, me)
+        if to and (to in below or mine is not None and to not in mine or not rows(db, "SELECT 1 FROM panel_users WHERE id = %s AND role = 'manager' AND deleted_at IS NULL", (to,))) or not to and boss(me):
+            raise Bad('Choose another manager who gets their users and staff.')
+        room(db, to, len(people))
+    db.execute('UPDATE customers SET manager_id = %s WHERE manager_id = %s', (to, u['id']))
+    db.execute('UPDATE panel_users SET parent_id = %s WHERE parent_id = %s', (to, u['id']))
+    db.execute('UPDATE profiles SET allowed_managers = array_remove(allowed_managers, %s) WHERE %s = ANY(allowed_managers)', (u['id'], u['id']))
+    db.execute('DELETE FROM manager_prices WHERE manager_id = %s', (u['id'],)); db.execute('DELETE FROM panel_sessions WHERE user_id = %s', (u['id'],))
+    if rows(db, 'SELECT 1 FROM journal WHERE manager_id = %(i)s UNION ALL SELECT 1 FROM invoices WHERE manager_id = %(i)s UNION ALL SELECT 1 FROM activations WHERE manager_id = %(i)s LIMIT 1', {'i': u['id']}):
+        db.execute("UPDATE panel_users SET deleted_at = now(), enabled = false, email = NULL, username = username || ' (deleted ' || id || ')' WHERE id = %s", (u['id'],))
+    else:
+        db.execute('DELETE FROM panel_users WHERE id = %s', (u['id'],))
+    note(db, me, 'Account deleted', u['username']); return {'moved': len(people)}
+
+
+@route(POST, 'manager-points', 'managers.money')
+def manager_points(db, me, b):
+    n, change = number(b, 'id', 'Manager', 1, 2**31 - 1), number(b, 'amount', 'Points', -1_000_000, 1_000_000)
+    r = rows(db, "UPDATE panel_users SET points = points + %s WHERE id = %s AND role = 'manager' AND deleted_at IS NULL AND points + %s >= 0 RETURNING username, points", (change, n, change))
+    if not r:
+        raise Bad('This manager does not have that many points. Use a smaller number.')
+    note(db, me, 'Manager points', f"{change:+d}, {r[0]['username']}"); return {}
+
+
+@route(GET, 'manager-papers', 'managers.view')
+def manager_papers(db, me, q):
+    """Bills and receipts of managers, worked out from the money history, so they always agree with the balance.
+    A bill is money that was added, or that they were allowed to owe. A receipt is money that they gave, or got back. What they pay goes to their oldest bill first."""
+    lines = rows(db, 'SELECT j.id, j.at, j.manager_id, m.username AS manager, m.full_name, j.operation, j.amount, j.debt, j.detail, j.who FROM journal j JOIN panel_users m ON m.id = j.manager_id WHERE (%(team)s::int[] IS NULL OR j.manager_id = ANY(%(team)s::int[])) AND (%(id)s::int IS NULL OR j.manager_id = %(id)s) ORDER BY j.id', {'team': team(db, me), 'id': int(q['id']) if 'id' in q else None})
+    bills, receipts, owed, before = [], [], {}, {}
+    for j in lines:
+        change = j['debt'] - before.get(j['manager_id'], 0); before[j['manager_id']] = j['debt']; what = {k: j[k] for k in ('id', 'at', 'manager_id', 'manager', 'full_name', 'detail', 'who')}
+        if j['operation'] == 'Deposit' or change > 0:
+            bill = {**what, 'number': f"M-{j['id']:06d}", 'type': {'Deposit': 'Money added', 'Deposit on credit': 'Money added, pay later'}.get(j['operation'], 'Renewal, pay later'), 'total': change if change > 0 else j['amount'], 'left': max(change, Decimal(0))}
+            bills.append(bill)
+            if change > 0:
+                owed.setdefault(j['manager_id'], []).append(bill)
+        pay = -change
+        for bill in owed.get(j['manager_id'], []):
+            if pay <= 0:
+                break
+            part_ = min(pay, bill['left']); bill['left'] -= part_; pay -= part_
+        if j['operation'] in ('Deposit', 'Debt paid', 'Withdrawal'):
+            receipts.append({**what, 'number': f"R-{j['id']:06d}", 'type': {'Deposit': 'Paid for balance', 'Debt paid': 'Paid what they owed', 'Withdrawal': 'Money given back'}[j['operation']], 'total': j['amount'] if j['operation'] != 'Debt paid' else -change})
+    return {'bills': bills[::-1][:10000], 'receipts': receipts[::-1][:10000]}
+
+
+@route(GET, 'prices', 'managers.view')
+def prices(db, me, q):
+    """The price list of one manager, or of the main office. Cost is what the one above them pays."""
+    n = int(q.get('id', 0)) or None; t = team(db, me)
+    if t is not None and n not in t or n and not rows(db, "SELECT 1 FROM panel_users WHERE id = %s AND role = 'manager' AND deleted_at IS NULL", (n,)):
+        raise Bad('Choose a manager.', 404)
+    return rows(db, '''SELECT p.id, p.name, p.enabled, p.vat, p.max_price, own.price AS own_price, own.user_price AS own_user_price, l.price, l.user_price, CASE WHEN %(n)s::int IS NULL THEN p.price ELSE (list_price((SELECT parent_id FROM panel_users WHERE id = %(n)s), p.id)).price END AS cost
+        FROM profiles p CROSS JOIN LATERAL list_price(%(n)s, p.id) l LEFT JOIN manager_prices own ON own.profile_id = p.id AND own.manager_id IS NOT DISTINCT FROM %(n)s
+        WHERE p.kind <> 'Expired' AND (%(n)s::int IS NULL OR NOT p.is_private OR %(n)s = ANY(p.allowed_managers)) ORDER BY p.name''', {'n': n})
+
+
+@route(POST, 'prices', 'profiles.prices')
+def save_prices(db, me, b):
+    n, t, mine = number(b, 'id', 'Manager', 0, 2**31 - 1) or None, team(db, me), boss(me)
+    if mine and n not in t or n and not rows(db, "SELECT 1 FROM panel_users WHERE id = %s AND role = 'manager' AND deleted_at IS NULL", (n,)):
+        raise Bad('Choose a manager.', 404)
+    if not isinstance(b.get('lines'), list) or not 1 <= len(b['lines']) <= 2000:
+        raise Bad('Change at least one price first.')
+    for x in b['lines']:
+        if not isinstance(x, dict):
+            raise Bad('One of the prices is not valid.')
+        p = rows(db, 'SELECT id, name, max_price FROM profiles WHERE id = %s', (number(x, 'profile_id', 'Profile', 1, 2**31 - 1),))
+        if not p:
+            raise Bad('This profile was deleted. Reload the page.', 404)
+        p, amount = p[0], lambda k, name: None if x.get(k) is None else billing.money(str(number(x, k, name, 0, 99_999_999, whole=False)))
+        price, user = amount('price', 'Price'), amount('user_price', 'The price for customers')
+        old = rows(db, 'SELECT price FROM manager_prices WHERE manager_id IS NOT DISTINCT FROM %s AND profile_id = %s', (n, p['id']))
+        if mine and price != (old[0]['price'] if old else None):
+            if n == mine:
+                raise Bad('You cannot change the price that you pay. You can change what your customers pay.', 403)
+            floor = rows(db, 'SELECT price FROM list_price(%s, %s)', (mine, p['id']))[0]['price']
+            if price is not None and price < floor:
+                raise Bad(f"You pay {billing.pkr(floor)} for {p['name']}, so their price cannot be lower.")
+        if user is not None and p['max_price'] and user > p['max_price']:
+            raise Bad(f"{p['name']} can be sold for at most {billing.pkr(p['max_price'])}. An admin can change that in the profile.")
+        db.execute('DELETE FROM manager_prices WHERE manager_id IS NOT DISTINCT FROM %s AND profile_id = %s', (n, p['id']))
+        if price is not None or user is not None:
+            db.execute('INSERT INTO manager_prices VALUES (%s, %s, %s, %s)', (n, p['id'], price, user))
+    note(db, me, 'Prices changed', (rows(db, 'SELECT username FROM panel_users WHERE id = %s', (n,))[0]['username'] if n else 'Main office') + f", {len(b['lines'])} profiles"); return {'count': len(b['lines'])}
+
+
+# ---- help requests ----
+
+@route(GET, 'tickets', 'tickets.view')
+def tickets(db, me, q):
+    return rows(db, f'SELECT t.id, t.customer_id, c.username, c.full_name, c.phone, t.subject, t.status, t.priority, t.created_at, t.created_by, t.updated_at FROM tickets t JOIN customers c ON c.id = t.customer_id WHERE {OWN} AND (%(user)s::int IS NULL OR t.customer_id = %(user)s) ORDER BY t.id DESC LIMIT 5000', {'team': team(db, me), 'user': int(q['user']) if 'user' in q else None})
+
+
+@route(GET, 'ticket', 'tickets.view')
+def ticket(db, me, q):
+    t = [x for x in tickets(db, me, {}) if x['id'] == int(q.get('id', 0))]
+    if not t:
+        raise Bad('This help request does not exist.', 404)
+    return {**t[0], 'notes': rows(db, 'SELECT id, at, who, text FROM ticket_notes WHERE ticket_id = %s ORDER BY id', (t[0]['id'],))}
+
+
+@route(POST, 'ticket', 'tickets.edit')
+def save_ticket(db, me, b):
+    """A new request, an answer, or a new state."""
+    if not b.get('id'):
+        c = names_of(db, me, [number(b, 'customer_id', 'User', 1, 2**31 - 1)])[0]
+        if b.get('priority') not in ('High', 'Normal', 'Low'):
+            raise Bad('Choose how urgent it is.')
+        subject, words = text(b, 'subject', 200, 'About'), text(b, 'text', 4000, 'What happened')
+        n = rows(db, 'INSERT INTO tickets (customer_id, subject, priority, created_by) VALUES (%s, %s, %s, %s) RETURNING id', (c['id'], subject, b['priority'], me['username']))[0]['id']
+        note(db, me, 'Help request added', f"{c['username']}: {subject}")
+    else:
+        t = ticket(db, me, {'id': number(b, 'id', 'Request', 1, 2**31 - 1)}); n, words = t['id'], text(b, 'text', 4000)
+        status = b.get('status') or 'Answered'
+        if status not in ('Open', 'Answered', 'Finished') or status == 'Answered' and not words:
+            raise Bad('Write an answer first.')
+        db.execute('UPDATE tickets SET status = %s, updated_at = now() WHERE id = %s', (status, n))
+        note(db, me, 'Help request ' + {'Open': 'opened again', 'Answered': 'answered', 'Finished': 'finished'}[status], f"{t['username']}: {t['subject']}")
+    if words:
+        db.execute('INSERT INTO ticket_notes (ticket_id, who, text) VALUES (%s, %s, %s)', (n, me['username'], words))
+    return {'id': n}
+
+
+# ---- more reports ----
+
+@route(GET, 'earnings', 'sales.view')
+def earnings(db, me, q):
+    """What each manager sold, what was charged to them, and what is left for them. The main office line is what it sold itself."""
+    return rows(db, f'''SELECT coalesce(a.manager_id, 0) AS id, coalesce(m.username, 'Main office') AS manager, count(*) AS n, sum(a.user_price) AS sold, sum(CASE WHEN a.manager_id IS NULL THEN a.user_price ELSE a.cost END) AS office, sum(CASE WHEN a.manager_id IS NULL THEN 0 ELSE a.user_price - a.cost END) AS kept
+        FROM activations a JOIN customers c ON c.id = a.customer_id LEFT JOIN panel_users m ON m.id = a.manager_id WHERE a.refunded_at IS NULL AND a.at >= current_date - %(days)s + 1 AND {OWN} GROUP BY 1, 2 ORDER BY 4 DESC''', {'team': team(db, me), 'days': max(1, min(int(q.get('days', 30)), 366))})
+
+
+@route(GET, 'online-history', 'reports.view')
+def online_history(db, me, q):
+    """Different users online: in each hour of the last day, or on each day."""
+    n = max(1, min(int(q.get('days', 7)), 90)); hours = n == 1
+    return rows(db, f'''SELECT t AS at, count(DISTINCT s.username) AS n FROM generate_series({"date_trunc('hour', now()) - interval '23 hours', now(), interval '1 hour'" if hours else "current_date::timestamptz - make_interval(days => %(days)s - 1), current_date::timestamptz, interval '1 day'"}) t
+        LEFT JOIN (SELECT username, started_at, coalesce(stopped_at, now()) AS until FROM sessions WHERE coalesce(stopped_at, now()) > now() - make_interval(days => %(days)s + 1) AND {OWN_NAME}) s ON s.started_at < t + interval '1 {'hour' if hours else 'day'}' AND s.until >= t GROUP BY t ORDER BY t''', {'team': team(db, me), 'days': n})
+
+
+@route(GET, 'check-users', 'reports.view')
+def check_users(db, me, q):
+    """Users who may need a look, with the reason in words."""
+    return rows(db, f'''SELECT row_number() OVER (ORDER BY why, username) AS id, x.*, (SELECT u.id FROM customers u WHERE u.username = x.username) AS customer_id FROM (
+        SELECT username, 'Wrong login again and again' AS why, count(*) || ' refused tries in 24 hours: ' || max(reason) AS detail FROM auth_log WHERE NOT accepted AND at > now() - interval '1 day' AND {OWN_NAME} GROUP BY username HAVING count(*) >= 20
+        UNION ALL SELECT s.username, 'Same device as another user', s.mac || ' also used by ' || string_agg(DISTINCT o.username, ', ') FROM (SELECT DISTINCT username, mac FROM sessions WHERE updated_at > now() - interval '7 days' AND mac IS NOT NULL) s JOIN (SELECT DISTINCT username, mac FROM sessions WHERE updated_at > now() - interval '7 days') o ON o.mac = s.mac AND o.username <> s.username WHERE {OWN_NAME.replace('username IN', 's.username IN')} GROUP BY s.username, s.mac
+        UNION ALL SELECT username, 'Connects too often', count(*) || ' connections in 24 hours' FROM sessions WHERE started_at > now() - interval '1 day' AND {OWN_NAME} GROUP BY username HAVING count(*) >= 20
+        UNION ALL SELECT o.username, 'Online, but should not be', n.mode FROM (SELECT DISTINCT username FROM online WHERE {OWN_NAME}) o CROSS JOIN LATERAL plan_now(o.username) n WHERE NOT n.allowed) x LIMIT 2000''', {'team': team(db, me)})
+
+
+# ---- offices, address groups and backups ----
+
+@route(POST, 'site', 'settings.edit')
+def save_site(db, me, b):
+    n = b.get('id') and number(b, 'id', 'Office', 1, 2**31 - 1)
+    if b.get('delete') is True:
+        if rows(db, 'SELECT 1 FROM customers WHERE site_id = %(i)s UNION ALL SELECT 1 FROM panel_users WHERE site_id = %(i)s UNION ALL SELECT 1 FROM profiles WHERE site_id = %(i)s LIMIT 1', {'i': n}):
+            raise Bad('Some users, staff or profiles still belong to this office. Move them first.')
+        db.execute('DELETE FROM sites WHERE id = %s', (n,)); note(db, me, 'Office deleted', str(b.get('name') or n)); return {}
+    name = text(b, 'name', 100, 'Name')
+    db.execute(*(('UPDATE sites SET name = %s WHERE id = %s', (name, n)) if n else ('INSERT INTO sites (name) VALUES (%s)', (name,))))
+    note(db, me, 'Office saved', name); return {}
+
+
+@route(POST, 'pool', 'settings.edit')
+def save_pool(db, me, b):
+    n = b.get('id') and number(b, 'id', 'Address group', 1, 2**31 - 1); old = rows(db, 'SELECT name FROM ip_pools WHERE id = %s', (n,)) if n else []
+    if n and not old:
+        raise Bad('This address group was deleted. Reload the page.', 404)
+    if b.get('delete') is True:
+        if rows(db, "SELECT 1 FROM profiles WHERE pool_mode = 'server' AND pool = %s", (old[0]['name'],)):
+            raise Bad('A profile still uses this address group. Change the profile first.')
+        db.execute('DELETE FROM ip_pools WHERE id = %s', (n,)); note(db, me, 'Address group deleted', old[0]['name']); return {}
+    name = text(b, 'name', 100, 'Name')
+    try:
+        a, z = ipaddress.IPv4Address(text(b, 'first_ip', 40) or ''), ipaddress.IPv4Address(text(b, 'last_ip', 40) or '')
+    except ValueError:
+        raise Bad('The addresses are not right. Write them like 100.64.0.10.')
+    if not 0 <= int(z) - int(a) <= 65535:
+        raise Bad('The last address must come after the first one, with at most 65,536 addresses.')
+    if rows(db, 'SELECT 1 FROM ip_pools WHERE id IS DISTINCT FROM %s AND first_ip <= %s AND last_ip >= %s', (n, str(z), str(a))):
+        raise Bad('Some of these addresses are already in another address group.')
+    if n:
+        db.execute('UPDATE ip_pools SET name = %s, first_ip = %s, last_ip = %s WHERE id = %s', (name, str(a), str(z), n)); db.execute("UPDATE profiles SET pool = %s WHERE pool_mode = 'server' AND pool = %s", (name, old[0]['name']))
+    else:
+        db.execute('INSERT INTO ip_pools (name, first_ip, last_ip) VALUES (%s, %s, %s)', (name, str(a), str(z)))
+    note(db, me, 'Address group saved', name); return {}
+
+
+@route(GET, 'backups', 'settings.edit')
+def backups(db, me, q):
+    return {'wanted': rows(db, "SELECT value FROM settings WHERE key = 'backup_wanted'")[0]['value'] != '', 'list': rows(db, 'SELECT row_number() OVER (ORDER BY at) AS id, name, bytes, at FROM backups ORDER BY at DESC')}
+
+
+@route(POST, 'backup', 'settings.edit')
+def want_backup(db, me, b):
+    db.execute("UPDATE settings SET value = '1' WHERE key = 'backup_wanted'"); note(db, me, 'Backup asked for', ''); return {}
+
+
+@route(POST, 'unpay', 'bills.cancel')
+def unpay(db, me, b):
+    done = rows(db, f"UPDATE invoices i SET paid_at = NULL, paid_by = NULL, method = NULL FROM customers c WHERE c.id = i.customer_id AND i.id = ANY(%(ids)s) AND i.paid_at IS NOT NULL AND i.cancelled_at IS NULL AND i.method <> 'Points' AND {OWN} RETURNING i.number", {'ids': ids(b), 'team': team(db, me)})
+    if not done:
+        raise Bad('These bills are not marked as paid. Choose a paid bill.')
+    note(db, me, 'Payment taken back', ', '.join(d['number'] for d in done)); return {'count': len(done)}
+
+
 @route(POST, 'settings', 'settings.edit')
 def save_settings(db, me, b):
     rate = text(b, 'expired_rate', 100, 'Speed for expired users')
@@ -784,7 +1187,7 @@ def sign_in(db, b, ip):
     if not isinstance(password, str) or len(password) > 200:
         password = ''
     too_many(db, name, ip)
-    found = rows(db, 'SELECT id, username, password_hash, enabled FROM panel_users WHERE username = %s OR email = %s', (name, name))
+    found = rows(db, 'SELECT id, username, password_hash, enabled FROM panel_users WHERE (username = %s OR email = %s) AND deleted_at IS NULL', (name, name))
     ok = right_password(password, found[0]['password_hash'] if found else NO_USER)
     if not (ok and found and found[0]['enabled']):
         db.execute('INSERT INTO panel_tries (username, ip) VALUES (%s, %s)', (name, ip)); db.connection.commit()
@@ -801,11 +1204,25 @@ def who(db, token, ip):
     if not token:
         return None
     r = rows(db, f'''UPDATE panel_sessions s SET seen_at = now() FROM panel_users u WHERE u.id = s.user_id AND u.enabled AND s.token_hash = %s
-        AND s.seen_at > now() - interval '{IDLE}' AND s.created_at > now() - interval '{LONGEST}' RETURNING u.id''', (sha(token),))
+        AND s.seen_at > now() - interval '{IDLE}' AND s.created_at > now() - interval '{LONGEST}' RETURNING u.id, u.username, u.role, s.see_as''', (sha(token),))
     if not r:
         return None
-    me = rows(db, ACCOUNT + ' WHERE u.id = %s', (r[0]['id'],))[0]
-    return {**me, 'can': perms_of(me), 'token': sha(token), 'ip': ip}
+    other = r[0]['role'] == 'admin' and r[0]['see_as'] and rows(db, ACCOUNT + ' WHERE u.id = %s AND u.deleted_at IS NULL', (r[0]['see_as'],))
+    me = other[0] if other else rows(db, ACCOUNT + ' WHERE u.id = %s', (r[0]['id'],))[0]
+    return {**me, 'must_change': me['must_change'] and not other, 'can': perms_of(me), 'token': sha(token), 'ip': ip, 'seen_by': r[0]['username'] if other else None}
+
+
+def see_as(db, me, b):
+    """An admin looks at the app the way someone else sees it. Nothing can be changed meanwhile. An empty id goes back."""
+    n = b.get('id') and number(b, 'id', 'Account', 1, 2**31 - 1) or None
+    if n:
+        if me['role'] != 'admin' or me['seen_by']:
+            raise Bad('Only an admin can do this.', 403)
+        m = rows(db, "SELECT username FROM panel_users WHERE id = %s AND role <> 'admin' AND deleted_at IS NULL", (n,))
+        if not m:
+            raise Bad('Choose a manager or another staff login that is not an admin.')
+        note(db, me, 'Looked at the app as', m[0]['username'])
+    db.execute('UPDATE panel_sessions SET see_as = %s WHERE token_hash = %s', (n, me['token'])); return {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -873,6 +1290,10 @@ class Handler(BaseHTTPRequestHandler):
                 if table is POST and name == 'logout':
                     c.execute('DELETE FROM panel_sessions WHERE token_hash = %s', (me['token'],))
                     return self.after(db, 200, {}, self.set_cookie('', 0))
+                if table is POST and name == 'see-as':
+                    return self.after(db, 200, see_as(c, me, args))
+                if table is POST and me['seen_by']:
+                    raise Bad(f"You are only looking as {me['username']}. Go back to your own account to change something.", 403)
                 if name not in table:
                     raise Bad('Not found.', 404)
                 fn, tick = table[name]

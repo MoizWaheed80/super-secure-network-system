@@ -1,4 +1,7 @@
 # Super Radius server
+
+**This public copy is not complete, on purpose.** It shows our work and is not meant to be installed. The money rules (`lib/billing.py`) are left out, so the panel does not start.
+
 Answers a MikroTik router's PPPoE logins (RADIUS), saves usage, and disconnects customers. FreeRADIUS 3.2 and PostgreSQL on Ubuntu 24.04.
 
 - Install or update: `sudo bash install.sh ROUTER_IP`. Then `sudo superradius --help`.
@@ -18,5 +21,11 @@ Answers a MikroTik router's PPPoE logins (RADIUS), saves usage, and disconnects 
 - Profiles: `plan_now(username)` in `schema.sql` is the one place that decides what a customer gets now (allowed or not, speed, address group, seconds left). Logins, the panel and `superradius apply` all ask it. `period_end` works out end dates. `apply` runs every minute from cron: it sends a new speed to people who are online (CoA) and disconnects those whose time or data is over. A changed address group in a profile waits for the next connection. Triggers on `sessions` count each customer's use for the current period.
 - Staff: every login is an admin, or has a role (table `roles`, made of ticks) and maybe ticks of its own. The ticks are `PERMS` in `lib/panel.py`, and each route names the one it needs. The menu hides what a person may not use, but the server is what refuses it. A person can never give more than they have. A manager has their own users and balance; other staff work for the office or under a manager and then see only that manager's users.
 - `tests/profile_check.py`: every part of a profile, and what each kind of login may do. `tests/real_mikrotik.py`: profiles on a practice MikroTik. Both for a test install only.
-- Not included yet: messages to customers, extras that are sold on top of a profile, a website for customers, and IP pools (pools stay on the router). The Cisco options were never tried on a Cisco router.
+- Prices: `list_price` in `schema.sql` gives what a manager pays and what their customers pay. Their own price is final; without one, the price of the manager above them less their discount.
+- Deleting: a deleted user is turned off, disconnected and hidden, and can be brought back (Users, Deleted users). Deleting one for good works only without bills. A manager can be deleted once their balance and debt are zero; their users and staff move to a chosen manager.
+- `web/js/office.js`: manager page, prices, manager bills and receipts, deleted users, extra time, help requests, earnings, online history, users to check, offices, address groups and backups. "See as" lets an admin look at the app as a manager, without changing anything.
+- Address groups: a profile takes its addresses from a group on the router, or from one of ours (`ip_pools`, handed out by `lease`). The router must know a route for our own groups.
+- Automatic renewal: `apply` renews users who have it switched on when their profile ends, with an unpaid bill. If the manager has no money it tries again every 15 minutes for 3 days.
+- `tests/office_check.py`: checks all of the above and who may do it. `tests/real_mikrotik.py` needs the setting `moving` to be 0.
+- Not included yet: messages to customers, use alerts, extras that are sold on top of a profile, online payments, and a website for customers (the tick "Show on the customer website" is only saved). The Cisco options were never tried on a Cisco router.
 - Never install this on the Daddy SAS server. The installer stops if the machine already runs a web, database or RADIUS service.

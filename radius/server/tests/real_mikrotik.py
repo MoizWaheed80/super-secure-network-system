@@ -45,6 +45,10 @@ def main():
     ended = t.wait(lambda: (online() or '') if ' 10.98.' in (online() or '') else None, 240); q = queue(); check('after the end date: moved to the other profile, its addresses and speed', bool(ended) and '128k/256k' in q, (ended, q[-400:]))
     sql("UPDATE profiles SET next_profile_id = NULL WHERE name = 'MT'; UPDATE customers SET expires_at = now() + interval '70 seconds' WHERE username = 'mt'"); sh('superradius', 'apply'); back = t.wait(lambda: online() if ' 10.99.' in (online() or '') else None, 120); check('renewed: normal profile again', bool(back), online())
     check('the end date cuts the line at the right minute', bool(t.wait(lambda: not online(), 120)) and sql("SELECT now() - expires_at < interval '40 seconds' AND now() >= expires_at - interval '3 seconds' FROM customers WHERE username = 'mt'") == 't')
+    sql("INSERT INTO ip_pools (name, first_ip, last_ip) VALUES ('mt-ours', '10.97.0.10', '10.97.0.20') ON CONFLICT DO NOTHING; UPDATE profiles SET pool_mode = 'server', pool = 'mt-ours' WHERE name = 'MT'; UPDATE customers SET expires_at = now() + interval '3 days' WHERE username = 'mt'")
+    ours = t.wait(lambda: online() if ' 10.97.' in (online() or '') else None, 240); check('an address from our own server works on the router', bool(ours) and '10.97.0.' in router.run('/ppp active print without-paging'), online())
+    sql("UPDATE customers SET deleted_at = now(), enabled = false WHERE username = 'mt'"); sh('superradius', 'apply'); check('a deleted user is disconnected', bool(t.wait(lambda: not online(), 30)))
+    time.sleep(40); check('  and stays off', not online()); sql("UPDATE customers SET deleted_at = NULL, enabled = true WHERE username = 'mt'"); check('  and brought back: online by itself', bool(t.wait(online, 240)))
 
 
 try:

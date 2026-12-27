@@ -43,7 +43,7 @@ change(quota, price=500, limit_total=2, carry=True); used('q', G // 2); renew(a,
 used('q', 3 * G); ok1 = 'ACCEPTED' in told('q'); used('q', 3.5 * G); check('the moved data can be used too', ok1 and 'data used up' in told('q'))
 r = a.get('renewals')[0]; used('q', G); a.post('refund', id=r['id']); q = row('q'); check('giving money back also puts the used data back', q['used_down'] == 1.5 * G and q['extra_bytes'] == 0, q)
 psql("INSERT INTO sessions (session_key,session_id,username,nas,started_at,updated_at) VALUES ('k1','k1','q','127.0.0.2',now(),now())"); used('q')
-for _ in 1, 2: psql(f"SELECT accounting('Interim-Update','k1','k1','q','127.0.0.2','','','','','300','0','{M}','2','{5 * M}','')")
+for _ in 1, 2: psql(f"SELECT accounting('Interim-Update','k1','k1','q','127.0.0.2','','','','','300','0','{M}','2','{5 * M}','','0x7375706572726164697573')")
 q = row('q'); check('use is counted from the router reports, a repeated report only once, above 4 GB too', (q['used_down'], q['used_up'], q['used_secs'], q['today_secs']) == (2 * 2**32 + 5 * M, M, 300, 300), q); psql('DELETE FROM sessions')
 
 # --- daily limits ---
@@ -93,7 +93,7 @@ used('f', G); no = 'data used up' in told('f'); renew(a, uid('f')); used('f', 40
 acc = dict(password='manager pass 1', role_id=role['Manager'], enabled=True, discount_rate=0, debt_limit=0, max_users=0, parent_id=0)
 m1 = a.post('account', username='m1', email='M1@Example.com', **{**acc, 'debt_limit': 1500, 'max_users': 4})[1]['id']; m2 = a.post('account', username='m2', **acc)[1]['id']; n = P('m1@example.com', 'manager pass 1'); n2 = P('m2', 'manager pass 1'); check('sign in with the email', n.st == 200)
 bal = lambda i: [(m['balance'], m['debt']) for m in a.get('data')['team'] if m['id'] == i][0]
-sell = prof('Sell', price=1000, max_price=1300, vat=10, allow_loan=True, allowed_managers=[m1], points=5, points_price=10); st, r = user(n, 's1', sell); s1 = r['id']
+sell = prof('Sell', price=1000, max_price=1300, vat=10, allow_loan=True, allowed_managers=[m1], is_private=True, points=5, points_price=10); st, r = user(n, 's1', sell); s1 = r['id']
 check('only the chosen managers can sell it', st == 200 and user(n2, 's2', sell)[0] == 400)
 st, r = renew(n, s1, sell=1301); check('above the highest price refused, also below the normal one', st == 400 and renew(n, s1, sell=999)[0] == 400, r)
 q = n.post('quote', ids=[s1], sell=1300)[1]; renew(n, s1, sell=1300); i = a.get('invoices')[0]; check('higher price: customer pays 1300 + 10%, manager pays 1100, on credit', q['total'] == 1430 and i['total'] == 1430 and bal(m1) == (0, 1100) and q['charged'][0]['loan'] == 1100, (q, i, bal(m1)))

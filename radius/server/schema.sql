@@ -146,6 +146,46 @@ END $$;
 CREATE OR REPLACE TRIGGER default_role BEFORE INSERT OR UPDATE ON panel_users FOR EACH ROW EXECUTE FUNCTION default_role();
 UPDATE panel_users SET role_id = NULL WHERE role <> 'admin' AND role_id IS NULL;
 
+-- Offices. A profile that belongs to one can only be given to users of that office. Deleted people keep their row, so old bills stay whole.
+CREATE TABLE IF NOT EXISTS sites (id serial PRIMARY KEY, name text NOT NULL UNIQUE CHECK (name <> ''));
+ALTER TABLE panel_users ADD COLUMN IF NOT EXISTS address text, ADD COLUMN IF NOT EXISTS company text, ADD COLUMN IF NOT EXISTS created_by text, ADD COLUMN IF NOT EXISTS points int NOT NULL DEFAULT 0 CHECK (points >= 0),
+  ADD COLUMN IF NOT EXISTS site_id int REFERENCES sites, ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE panel_sessions ADD COLUMN IF NOT EXISTS see_as int REFERENCES panel_users ON DELETE CASCADE;   -- an admin who looks at the app as someone else
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS email text, ADD COLUMN IF NOT EXISTS city text, ADD COLUMN IF NOT EXISTS national_id text, ADD COLUMN IF NOT EXISTS company text, ADD COLUMN IF NOT EXISTS contract_id text,
+  ADD COLUMN IF NOT EXISTS created_by text, ADD COLUMN IF NOT EXISTS site_id int REFERENCES sites, ADD COLUMN IF NOT EXISTS auto_renew boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS auto_tried_at timestamptz,
+  ADD COLUMN IF NOT EXISTS deleted_at timestamptz, ADD COLUMN IF NOT EXISTS deleted_name text, ADD COLUMN IF NOT EXISTS deleted_by text, ADD COLUMN IF NOT EXISTS deleted_on boolean;   -- deleted_on: was it turned on before
+ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_daily_then_check;
+ALTER TABLE profiles ADD CONSTRAINT profiles_daily_then_check CHECK (daily_then IN ('stop', 'slow', 'profile')),
+  ADD COLUMN IF NOT EXISTS daily_next_profile_id int REFERENCES profiles,         -- for the rest of the day, once a daily limit is reached
+  ADD COLUMN IF NOT EXISTS quota_then text NOT NULL DEFAULT 'same' CHECK (quota_then IN ('same', 'stop', 'profile')),   -- when the data or hours are used up: the same as at the end date, stop, or another profile
+  ADD COLUMN IF NOT EXISTS quota_next_profile_id int REFERENCES profiles,
+  ADD COLUMN IF NOT EXISTS ignore_static_ip boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS pool_mode text NOT NULL DEFAULT 'router' CHECK (pool_mode IN ('router', 'server')),   -- who hands out the addresses. server: pool is the name of one of our ip_pools
+  ADD COLUMN IF NOT EXISTS in_portal boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS site_id int REFERENCES sites,
+  ADD COLUMN IF NOT EXISTS is_private boolean NOT NULL DEFAULT false;             -- only the managers in allowed_managers, and the main office, may sell it
+UPDATE profiles SET is_private = true WHERE allowed_managers <> '{}' AND NOT is_private;
+
+-- Prices of a manager. An empty manager_id is the main office, and holds the normal prices. A price that is empty comes from the manager above.
+CREATE TABLE IF NOT EXISTS manager_prices (
+  manager_id int REFERENCES panel_users ON DELETE CASCADE, profile_id int NOT NULL REFERENCES profiles ON DELETE CASCADE,
+  price numeric(12,2) CHECK (price >= 0), user_price numeric(12,2) CHECK (user_price >= 0), UNIQUE NULLS NOT DISTINCT (manager_id, profile_id));
+
+-- Addresses that our server hands out by itself, and who had each one last.
+CREATE TABLE IF NOT EXISTS ip_pools (id serial PRIMARY KEY, name text NOT NULL UNIQUE CHECK (name <> ''), first_ip inet NOT NULL, last_ip inet NOT NULL, CHECK (family(first_ip) = 4 AND family(last_ip) = 4 AND last_ip - first_ip BETWEEN 0 AND 65535));
+CREATE TABLE IF NOT EXISTS ip_leases (ip inet PRIMARY KEY, username text NOT NULL, at timestamptz NOT NULL DEFAULT now());
+
+-- Requests for help from customers, written down by staff.
+CREATE TABLE IF NOT EXISTS tickets (id serial PRIMARY KEY, customer_id int NOT NULL REFERENCES customers ON DELETE CASCADE, subject text NOT NULL, status text NOT NULL DEFAULT 'Open' CHECK (status IN ('Open', 'Answered', 'Finished')),
+  priority text NOT NULL DEFAULT 'Normal' CHECK (priority IN ('High', 'Normal', 'Low')), created_at timestamptz NOT NULL DEFAULT now(), created_by text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS ticket_notes (id serial PRIMARY KEY, ticket_id int NOT NULL REFERENCES tickets ON DELETE CASCADE, at timestamptz NOT NULL DEFAULT now(), who text NOT NULL, text text NOT NULL);
+CREATE TABLE IF NOT EXISTS extra_time (id serial PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(), customer_id int NOT NULL REFERENCES customers ON DELETE CASCADE, amount int NOT NULL, unit text NOT NULL, reason text, who text NOT NULL);
+CREATE TABLE IF NOT EXISTS backups (name text PRIMARY KEY, bytes bigint NOT NULL, at timestamptz NOT NULL DEFAULT now());
+INSERT INTO settings VALUES ('backup_wanted', '') ON CONFLICT DO NOTHING;
+-- Help requests are new, so the ready-made roles get their ticks once.
+WITH once AS (INSERT INTO settings VALUES ('roles_version', '6') ON CONFLICT DO NOTHING RETURNING 1)
+UPDATE roles SET perms = perms || CASE key WHEN 'look' THEN '{tickets.view}'::text[] ELSE '{tickets.view,tickets.edit}' END WHERE key IS NOT NULL AND EXISTS (SELECT 1 FROM once);
+
 CREATE SEQUENCE IF NOT EXISTS invoice_number;
 CREATE TABLE IF NOT EXISTS invoices (
   id serial PRIMARY KEY, number text NOT NULL UNIQUE DEFAULT 'INV-' || lpad(nextval('invoice_number')::text, 6, '0'),
@@ -211,12 +251,68 @@ CREATE OR REPLACE FUNCTION speed_text(p_down int, p_up int, b int[], p_priority 
     WHEN cardinality(b) = 6 THEN format(' %sk/%sk %sk/%sk %s/%s', b[2], b[1], b[4], b[3], b[6], b[5]) || CASE WHEN p_priority > 0 THEN ' ' || p_priority ELSE '' END
     WHEN p_priority > 0 THEN ' 0/0 0/0 0/0 ' || p_priority ELSE '' END $$;
 
+CREATE OR REPLACE FUNCTION pool_of(p profiles) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT CASE WHEN p.pool_mode = 'server' THEN 'server:' ELSE '' END || nullif(p.pool, '') $$;
+
+-- A free address from one of our own groups. People keep the one they had when it is still free.
+CREATE OR REPLACE FUNCTION lease(p_pool text, p_username text) RETURNS inet LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE g ip_pools; got inet;
+BEGIN
+  SELECT * INTO g FROM ip_pools WHERE name = p_pool; IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(7719);
+  SELECT a.ip INTO got FROM (SELECT g.first_ip + s AS ip FROM generate_series(0, g.last_ip - g.first_ip) s) a LEFT JOIN ip_leases l ON l.ip = a.ip
+    WHERE NOT EXISTS (SELECT 1 FROM sessions o WHERE o.stopped_at IS NULL AND o.ip = a.ip) AND NOT EXISTS (SELECT 1 FROM customers c WHERE c.static_ip = a.ip)
+      AND (l.ip IS NULL OR l.at < now() - CASE WHEN l.username = p_username THEN interval '15 seconds' ELSE interval '10 minutes' END)
+    ORDER BY (l.username = p_username) DESC NULLS LAST, l.at NULLS FIRST, a.ip LIMIT 1;
+  IF got IS NOT NULL THEN INSERT INTO ip_leases VALUES (got, p_username, now()) ON CONFLICT (ip) DO UPDATE SET username = excluded.username, at = excluded.at; END IF;
+  RETURN got;
+END $$;
+
+-- What a manager pays for a profile, and what their customer pays, both before tax. An empty manager is the main office.
+-- Their own price is final. A price from above, or the normal one, gets their discount.
+CREATE OR REPLACE FUNCTION list_price(p_manager int, p_profile int, OUT price numeric, OUT user_price numeric) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  WITH RECURSIVE up AS (SELECT id, parent_id, discount_rate, 0 AS d FROM panel_users WHERE id = p_manager UNION ALL SELECT u.id, u.parent_id, u.discount_rate, up.d + 1 FROM panel_users u JOIN up ON u.id = up.parent_id WHERE up.d < 50),
+    l AS (SELECT m.price, m.user_price, CASE WHEN m.manager_id IS NULL THEN 99 ELSE up.d END AS d FROM manager_prices m LEFT JOIN up ON up.id = m.manager_id WHERE m.profile_id = p_profile AND (m.manager_id IS NULL OR up.id IS NOT NULL)),
+    base AS (SELECT coalesce((SELECT l.price FROM l WHERE l.price IS NOT NULL ORDER BY d LIMIT 1), p.price) AS b, coalesce((SELECT l.user_price FROM l WHERE l.user_price IS NOT NULL ORDER BY d LIMIT 1), p.price) AS u,
+      EXISTS (SELECT 1 FROM l WHERE d = 0 AND l.price IS NOT NULL) AS own FROM profiles p WHERE p.id = p_profile)
+  SELECT CASE WHEN own THEN b ELSE b - round(b * coalesce((SELECT discount_rate FROM up WHERE d = 0), 0) / 100, 2) END, u FROM base $$;
+
+-- A new username everywhere at once, so the use, connections and history stay with the person.
+CREATE OR REPLACE FUNCTION rename_customer(p_id int, p_new text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE old text;
+BEGIN
+  SELECT username INTO old FROM customers WHERE id = p_id FOR UPDATE;
+  UPDATE customers SET username = p_new WHERE id = p_id;
+  DELETE FROM usage_daily WHERE username = p_new;   -- left behind by a name that nobody had
+  UPDATE usage_daily SET username = p_new WHERE username = old;
+  UPDATE sessions SET login = coalesce(login, username), username = p_new WHERE username = old;
+  UPDATE auth_log SET username = p_new WHERE username = old;
+  UPDATE ip_leases SET username = p_new WHERE username = old;
+END $$;
+CREATE OR REPLACE FUNCTION rename_account(p_id int, p_new text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE old text;
+BEGIN
+  SELECT username INTO old FROM panel_users WHERE id = p_id FOR UPDATE;
+  UPDATE panel_users SET username = p_new WHERE id = p_id;
+  UPDATE panel_users SET created_by = p_new WHERE created_by = old; UPDATE customers SET created_by = p_new WHERE created_by = old;
+  UPDATE panel_log SET who = p_new WHERE who = old; UPDATE journal SET who = p_new WHERE who = old;
+  UPDATE invoices SET created_by = p_new WHERE created_by = old; UPDATE invoices SET paid_by = p_new WHERE paid_by = old;
+  UPDATE activations SET created_by = p_new WHERE created_by = old; UPDATE extra_time SET who = p_new WHERE who = old;
+  UPDATE tickets SET created_by = p_new WHERE created_by = old; UPDATE ticket_notes SET who = p_new WHERE who = old;
+END $$;
+-- Removes a deleted user for ever. Only for users without bills or renewals; the database refuses the others.
+CREATE OR REPLACE FUNCTION erase_customer(p_id int) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE old text;
+BEGIN
+  DELETE FROM customers WHERE id = p_id AND deleted_at IS NOT NULL RETURNING username INTO old;
+  DELETE FROM usage_daily WHERE username = old; DELETE FROM sessions WHERE username = old; DELETE FROM auth_log WHERE username = old; DELETE FROM ip_leases WHERE username = old;
+END $$;
+
 -- What a customer gets at this moment. The login, the router update and the panel all use this one answer.
 -- mode: normal, slow (daily limit), rule:N, or ended (the profile is over but they may still connect). When allowed is false, mode says why.
 CREATE OR REPLACE FUNCTION plan_now(p_username text, OUT allowed boolean, OUT mode text, OUT rate text, OUT pool text, OUT list text, OUT profile_id int, OUT left_secs bigint)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public AS $$
 DECLARE
-  c customers; p profiles; n profiles; d usage_daily; r profile_rules; l_total bigint; l_secs bigint; over text; today bigint; t time := localtime; dow int := extract(dow FROM now());
+  c customers; p profiles; n profiles; d usage_daily; r profile_rules; l_total bigint; l_secs bigint; over text; today bigint; next_id int; t time := localtime; dow int := extract(dow FROM now());
 BEGIN
   SELECT * INTO c FROM customers WHERE username = p_username;
   IF NOT FOUND THEN allowed := false; mode := 'unknown username'; RETURN; END IF;
@@ -229,20 +325,26 @@ BEGIN
     WHEN l_total > 0 AND c.used_down + c.used_up >= l_total + c.extra_bytes OR p.limit_down > 0 AND c.used_down >= p.limit_down + c.extra_bytes OR p.limit_up > 0 AND c.used_up >= p.limit_up + c.extra_bytes THEN 'data used up'
     WHEN l_secs > 0 AND c.used_secs >= l_secs THEN 'online time used up' END;
   IF over IS NOT NULL THEN
+    IF over <> 'expired' AND p.quota_then = 'stop' THEN mode := over; RETURN; END IF;
+    next_id := CASE WHEN over <> 'expired' AND p.quota_then = 'profile' THEN p.quota_next_profile_id ELSE p.next_profile_id END;
     pool := coalesce(nullif(p.expired_pool, ''), nullif(setting('expired_pool'), ''));
-    IF p.next_profile_id IS NOT NULL THEN
-      SELECT * INTO n FROM profiles WHERE id = p.next_profile_id;
-      profile_id := n.id; rate := speed_text(n.down_kbps, n.up_kbps, n.burst, n.priority); list := nullif(n.address_list, ''); pool := coalesce(nullif(p.expired_pool, ''), nullif(n.pool, ''), pool);
+    IF next_id IS NOT NULL THEN
+      SELECT * INTO n FROM profiles WHERE id = next_id;
+      profile_id := n.id; rate := speed_text(n.down_kbps, n.up_kbps, n.burst, n.priority); list := nullif(n.address_list, ''); pool := coalesce(nullif(p.expired_pool, ''), pool_of(n), pool);
     ELSIF pool IS NOT NULL THEN rate := setting('expired_rate');
     ELSE mode := over; RETURN; END IF;
     allowed := true; mode := 'ended'; RETURN;
   END IF;
   SELECT * INTO d FROM usage_daily WHERE username = c.username AND day = current_date;
   today := coalesce(d.down_bytes, 0) + coalesce(d.up_bytes, 0);
-  pool := nullif(p.pool, ''); list := nullif(p.address_list, ''); mode := 'normal'; rate := speed_text(p.down_kbps, p.up_kbps, p.burst, p.priority);
+  pool := pool_of(p); list := nullif(p.address_list, ''); mode := 'normal'; rate := speed_text(p.down_kbps, p.up_kbps, p.burst, p.priority);
   IF p.daily_down > 0 AND d.down_bytes >= p.daily_down OR p.daily_up > 0 AND d.up_bytes >= p.daily_up OR p.daily_total > 0 AND today >= p.daily_total OR p.daily_secs > 0 AND d.seconds >= p.daily_secs THEN
-    IF p.daily_then = 'stop' OR p.slow_down_kbps = 0 OR p.slow_up_kbps = 0 THEN mode := 'daily limit reached'; RETURN; END IF;
-    mode := 'slow'; rate := speed_text(p.slow_down_kbps, p.slow_up_kbps, '{}', p.priority);
+    IF p.daily_then = 'profile' AND p.daily_next_profile_id IS NOT NULL THEN
+      SELECT * INTO n FROM profiles WHERE id = p.daily_next_profile_id;
+      profile_id := n.id; rate := speed_text(n.down_kbps, n.up_kbps, n.burst, n.priority); list := nullif(n.address_list, ''); pool := coalesce(pool_of(n), pool);
+    ELSIF p.daily_then <> 'slow' OR p.slow_down_kbps = 0 OR p.slow_up_kbps = 0 THEN mode := 'daily limit reached'; RETURN;
+    ELSE rate := speed_text(p.slow_down_kbps, p.slow_up_kbps, '{}', p.priority); END IF;
+    mode := 'slow';
   ELSE
     SELECT * INTO r FROM profile_rules x WHERE x.profile_id = p.id AND today >= x.used_bytes AND CASE
         WHEN x.from_time = x.to_time THEN dow = ANY(x.days)
@@ -306,13 +408,14 @@ CREATE OR REPLACE VIEW radcheck AS
 
 -- What the router is told at login.
 CREATE OR REPLACE FUNCTION reply_lines(p_username text) RETURNS TABLE (attribute text, value text, op text)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  WITH x AS MATERIALIZED (SELECT n.*, c.static_ip, p.qos_in, p.qos_out FROM plan_now(p_username) n JOIN customers c ON c.username = p_username JOIN profiles p ON p.id = n.profile_id WHERE n.allowed)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = public AS $$
+  WITH y AS MATERIALIZED (SELECT n.*, CASE WHEN n.mode = 'ended' OR p.ignore_static_ip THEN NULL ELSE c.static_ip END AS fixed_ip, p.qos_in, p.qos_out FROM plan_now(p_username) n JOIN customers c ON c.username = p_username JOIN profiles p ON p.id = n.profile_id WHERE n.allowed),
+    x AS MATERIALIZED (SELECT y.*, CASE WHEN fixed_ip IS NULL AND pool LIKE 'server:%' THEN lease(substr(pool, 8), p_username) ELSE fixed_ip END AS ip FROM y)
   SELECT 'Mikrotik-Rate-Limit', rate, ':=' FROM x
   UNION ALL SELECT 'Acct-Interim-Interval', setting('interim_seconds'), ':=' FROM x
   UNION ALL SELECT 'Session-Timeout', least(greatest(left_secs, 1), 2000000000)::text, ':=' FROM x WHERE left_secs IS NOT NULL
-  UNION ALL SELECT 'Framed-IP-Address', host(static_ip), ':=' FROM x WHERE static_ip IS NOT NULL AND mode <> 'ended'
-  UNION ALL SELECT 'Framed-Pool', pool, ':=' FROM x WHERE pool IS NOT NULL AND (static_ip IS NULL OR mode = 'ended')
+  UNION ALL SELECT 'Framed-IP-Address', host(ip), ':=' FROM x WHERE ip IS NOT NULL
+  UNION ALL SELECT 'Framed-Pool', pool, ':=' FROM x WHERE pool NOT LIKE 'server:%' AND ip IS NULL
   UNION ALL SELECT 'Mikrotik-Address-List', list, ':=' FROM x WHERE list IS NOT NULL
   UNION ALL SELECT 'Cisco-AVPair', 'ip:sub-qos-policy-in=' || qos_in, '+=' FROM x WHERE qos_in <> ''
   UNION ALL SELECT 'Cisco-AVPair', 'ip:sub-qos-policy-out=' || qos_out, '+=' FROM x WHERE qos_out <> ''
@@ -367,6 +470,7 @@ BEGIN
     UPDATE sessions SET stopped_at = now(), cause = 'Reconnected'
       WHERE username = u AND mac = m AND nas = s.nas AND stopped_at IS NULL AND id <> s.id AND started_at <= s.started_at;
   END IF;
+  u := s.username;   -- it can differ from the login name after a user got a new username
   d_up := greatest(up - s.up_bytes, 0); d_down := greatest(down - s.down_bytes, 0);
   UPDATE sessions SET updated_at = now(), seconds = greatest(seconds, secs), up_bytes = greatest(up_bytes, up), down_bytes = greatest(down_bytes, down),
     ip = coalesce(nullif(p_ip, '')::inet, ip),
@@ -406,9 +510,13 @@ GRANT SELECT ON nas, sessions, usage_daily, auth_log, online TO srpanel;
 GRANT SELECT, INSERT, UPDATE, DELETE ON panel_sessions TO srpanel;
 GRANT SELECT, INSERT, DELETE ON panel_tries TO srpanel;
 GRANT SELECT, INSERT ON panel_log TO srpanel;
-GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO srpanel;
 GRANT EXECUTE ON FUNCTION setting, plan_now, period_end TO srpanel;
 GRANT DELETE ON profiles TO srpanel;
 GRANT SELECT, INSERT, UPDATE, DELETE ON roles, profile_rules, profile_attributes TO srpanel;
-GRANT SELECT ON session_given TO srpanel;
+GRANT SELECT ON session_given, ip_leases, backups TO srpanel;
+GRANT SELECT, INSERT, UPDATE, DELETE ON sites, manager_prices, ip_pools TO srpanel;
+GRANT DELETE ON panel_users TO srpanel;
+GRANT SELECT, INSERT, UPDATE ON tickets TO srpanel;
+GRANT SELECT, INSERT ON ticket_notes, extra_time TO srpanel;
+GRANT EXECUTE ON FUNCTION list_price, rename_customer, rename_account, erase_customer TO srpanel;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO srpanel;

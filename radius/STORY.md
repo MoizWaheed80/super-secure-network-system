@@ -77,6 +77,50 @@ The files of version 1 were not kept.
 - After a restart the router could not reach the PC. The network cable was not in the right port.
 - Some commands failed because the window was not opened as Administrator.
 
+<details><summary>Every file that changed in this version (37)</summary>
+
+| File | What | Lines added | Lines removed |
+|---|---|---|---|
+| `README.md` | new | 18 | 0 |
+| `freeradius/site` | new | 78 | 0 |
+| `freeradius/sql` | new | 30 | 0 |
+| `install.sh` | new | 82 | 0 |
+| `lib/billing.py` | new | 119 | 0 |
+| `lib/panel.py` | new | 594 | 0 |
+| `lib/superradius.py` | new | 540 | 0 |
+| `nginx.conf` | new | 24 | 0 |
+| `panel.service` | new | 16 | 0 |
+| `practice.py` | new | 219 | 0 |
+| `schema.sql` | new | 218 | 0 |
+| `tests/billing_check.py` | new | 89 | 0 |
+| `tests/panel_check.mjs` | new | 43 | 0 |
+| `tests/pretend_router.py` | new | 165 | 0 |
+| `tests/start_here.sh` | new | 6 | 0 |
+| `web/css/app.css` | new | 101 | 0 |
+| `web/css/live.css` | new | 9 | 0 |
+| `web/fonts/LICENSE` | new | 93 | 0 |
+| `web/fonts/red-hat-display-latin-wght-normal.woff2` | new | picture or font |  |
+| `web/fonts/red-hat-text-latin-wght-normal.woff2` | new | picture or font |  |
+| `web/index.html` | new | 46 | 0 |
+| `web/js/app.js` | new | 73 | 0 |
+| `web/js/calc.js` | new | 76 | 0 |
+| `web/js/icons.js` | new | 53 | 0 |
+| `web/js/pages.js` | new | 195 | 0 |
+| `web/js/start.js` | new | 20 | 0 |
+| `web/js/store.js` | new | 22 | 0 |
+| `web/js/ui.js` | new | 196 | 0 |
+| `web/js/words.js` | new | 45 | 0 |
+| `web/logo.png` | new | picture or font |  |
+| `web/tab.png` | new | picture or font |  |
+| `windows/check-server.ps1` | new | 4 | 0 |
+| `windows/connect-router.ps1` | new | 57 | 0 |
+| `windows/import-customers.ps1` | new | 11 | 0 |
+| `windows/make-disk.sh` | new | 76 | 0 |
+| `windows/make-server.ps1` | new | 96 | 0 |
+| `windows/relay.ps1` | new | 49 | 0 |
+
+</details>
+
 ## Version 3: a free address range, and the first real user (26 December 2026, 23:58)
 
 **What changed:** one command moves our server to a free address range and keeps the users and plans.
@@ -87,6 +131,23 @@ The files of version 1 were not kept.
 
 **What we learned:** the test needed a small change in the user's home Wi-Fi device. Doing that in every home would take far too long.
 
+<details><summary>Every file that changed in this version (10)</summary>
+
+| File | What | Lines added | Lines removed |
+|---|---|---|---|
+| `README.md` | changed | 1 | 1 |
+| `windows/check-server.ps1` | changed | 2 | 2 |
+| `windows/common.ps1` | new | 24 | 0 |
+| `windows/connect-router.ps1` | changed | 14 | 8 |
+| `windows/import-customers.ps1` | changed | 2 | 1 |
+| `windows/make-disk.sh` | changed | 5 | 5 |
+| `windows/make-server.ps1` | changed | 8 | 8 |
+| `windows/move-server.ps1` | new | 60 | 0 |
+| `windows/readdress.sh` | new | 34 | 0 |
+| `windows/relay.ps1` | changed | 1 | 1 |
+
+</details>
+
 ## Version 4: full profiles and staff logins (27 December 2026, 01:26)
 
 **What changed**
@@ -95,6 +156,31 @@ The files of version 1 were not kept.
 - Staff logins with roles (Manager, Cashier, Support, Can look only), and ticks for what each person may do.
 
 **Result:** all checks passed on a practice server and a practice MikroTik. It was not installed on the real PC, because version 5 came about one hour later with everything in it.
+
+<details><summary>Every file that changed in this version (18)</summary>
+
+| File | What | Lines added | Lines removed |
+|---|---|---|---|
+| `README.md` | changed | 4 | 1 |
+| `install.sh` | changed | 1 | 0 |
+| `lib/billing.py` | changed | 90 | 31 |
+| `lib/panel.py` | changed | 401 | 102 |
+| `lib/superradius.py` | changed | 43 | 1 |
+| `schema.sql` | changed | 200 | 17 |
+| `tests/billing_check.py` | changed | 6 | 20 |
+| `tests/client.py` | new | 22 | 0 |
+| `tests/panel_check.mjs` | changed | 24 | 10 |
+| `tests/profile_check.py` | new | 150 | 0 |
+| `tests/real_mikrotik.py` | new | 56 | 0 |
+| `web/css/live.css` | changed | 5 | 0 |
+| `web/js/app.js` | changed | 13 | 8 |
+| `web/js/pages.js` | changed | 133 | 60 |
+| `web/js/start.js` | changed | 11 | 2 |
+| `web/js/store.js` | changed | 2 | 2 |
+| `web/js/ui.js` | changed | 7 | 4 |
+| `web/js/words.js` | changed | 15 | 15 |
+
+</details>
 
 ## Version 5: moving customers without visiting homes (27 December 2026, 02:34)
 
@@ -105,3 +191,61 @@ The files of version 1 were not kept.
 - Our app showed the test user as offline when they were online. Fixed.
 
 **Result:** all checks passed on the practice MikroTik. With 300 customers connecting at once it took 73 seconds, against 68 without our server. It has not been tried with the real old system yet.
+
+<details><summary>Every file that changed in this version (11)</summary>
+
+| File | What | Lines added | Lines removed |
+|---|---|---|---|
+| `README.md` | changed | 1 | 0 |
+| `freeradius/site` | changed | 17 | 4 |
+| `lib/panel.py` | changed | 34 | 7 |
+| `lib/superradius.py` | changed | 13 | 2 |
+| `practice.py` | changed | 1 | 0 |
+| `schema.sql` | changed | 19 | 6 |
+| `tests/moving_check.py` | new | 62 | 0 |
+| `tests/panel_check.mjs` | changed | 1 | 0 |
+| `tests/pretend_router.py` | changed | 1 | 0 |
+| `web/js/pages.js` | changed | 9 | 7 |
+| `windows/connect-router.ps1` | changed | 9 | 2 |
+
+</details>
+
+## Version 6: all profile options and the full manager page (27 December 2026, 20:55)
+
+**What changed**
+- Profiles: when the daily limit or the data is used up, a user can change to another profile. Profiles can have their own address groups, be private, or belong to an office.
+- A price list for each manager.
+- A full manager page: bills, receipts, money history, points, rename, delete, and "see as".
+- Users can be deleted and brought back. New too: automatic renewal, extra time, help requests, earnings, online history, a list of users to check, and a backups page.
+
+**Problems**
+- The menu showed "Users in numbers" to staff who were not allowed to see reports. Fixed.
+- On phones the price table was cut off, and the Change tab was hidden at the edge of the screen. Fixed.
+
+**Result:** all checks passed on computer, phone and a practice MikroTik. Updates from versions 3 and 5 kept all data. Not tested yet: the update on the real PC, the real old system, and the Cisco options.
+
+**About the files here:** from this version on, the public copy is not complete, on purpose. The code with the money rules is left out, so the panel does not start if you download it.
+
+<details><summary>Every file that changed in this version (17)</summary>
+
+| File | What | Lines added | Lines removed |
+|---|---|---|---|
+| `README.md` | changed | 10 | 1 |
+| `lib/billing.py` | changed | 2 | 178 |
+| `lib/panel.py` | changed | 469 | 48 |
+| `lib/superradius.py` | changed | 33 | 2 |
+| `schema.sql` | changed | 121 | 13 |
+| `tests/client.py` | changed | 2 | 1 |
+| `tests/office_check.py` | new | 115 | 0 |
+| `tests/panel_check.mjs` | changed | 21 | 5 |
+| `tests/profile_check.py` | changed | 2 | 2 |
+| `tests/real_mikrotik.py` | changed | 4 | 0 |
+| `web/css/live.css` | changed | 5 | 0 |
+| `web/index.html` | changed | 1 | 0 |
+| `web/js/app.js` | changed | 3 | 1 |
+| `web/js/icons.js` | changed | 1 | 0 |
+| `web/js/office.js` | new | 102 | 0 |
+| `web/js/pages.js` | changed | 68 | 40 |
+| `web/js/ui.js` | changed | 3 | 2 |
+
+</details>

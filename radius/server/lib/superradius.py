@@ -137,7 +137,7 @@ def profile(db, a):
 
 def customers(db, a):
     if a.action == 'list':
-        db.execute('SELECT username, full_name, p.name, enabled, expires_at FROM customers c JOIN profiles p ON p.id=profile_id ORDER BY username')
+        db.execute('SELECT username, full_name, p.name, enabled, expires_at FROM customers c JOIN profiles p ON p.id=profile_id WHERE deleted_at IS NULL ORDER BY username')
         return table([[r[0], r[1], r[2], 'yes' if r[3] else 'no', when(r[4])] for r in db.fetchall()], ['Username', 'Name', 'Profile', 'Enabled', 'Expires'])
     if not a.username:
         raise Stop('Add the username.')
@@ -434,7 +434,7 @@ def test(db, a):
 def status(db, a):
     out = radclient('127.0.0.1:1812', 'status', config('local', 'secret'), {'Message-Authenticator': '0x00'})
     last = one(db, 'SELECT max(updated_at) FROM sessions')[0]
-    n = one(db, 'SELECT count(*), count(*) FILTER (WHERE enabled AND (expires_at IS NULL OR expires_at > now())), (SELECT count(DISTINCT username) FROM online) FROM customers')
+    n = one(db, 'SELECT count(*), count(*) FILTER (WHERE enabled AND (expires_at IS NULL OR expires_at > now())), (SELECT count(DISTINCT username) FROM online) FROM customers WHERE deleted_at IS NULL')
     table([['RADIUS service', 'running' if 'Access-Accept' in out else 'NOT ANSWERING'], ['Customers', n[0]], ['Active', n[1]], ['Online', n[2]],
            ['Last report from the router', when(last) if last else 'none yet']], ['Item', 'Value'])
 
@@ -494,11 +494,38 @@ def panel_user(db, a):
     print('Saved.')
 
 
+def renew_by_itself(db):
+    """Renews users who have "renew by itself" on, in the minute that their profile ends. The money rules are the same as for the button.
+    When it is refused, for example because the manager has no balance, it tries again every 15 minutes for 3 days."""
+    import billing
+    db.execute("""SELECT id FROM customers WHERE auto_renew AND enabled AND deleted_at IS NULL AND expires_at <= now() AND expires_at > now() - interval '3 days'
+        AND (auto_tried_at IS NULL OR auto_tried_at < expires_at OR auto_tried_at < now() - interval '15 minutes') ORDER BY id""")
+    for (n,) in db.fetchall():
+        c = one(db, 'SELECT * FROM customers WHERE id = %s AND auto_renew AND expires_at <= now() FOR UPDATE', (n,))
+        if c:
+            first = c['auto_tried_at'] is None or c['auto_tried_at'] < c['expires_at']
+            db.execute('UPDATE customers SET auto_tried_at = now() WHERE id = %s', (n,)); db.connection.commit()
+            try:
+                billing.activate(db, [dict(one(db, 'SELECT * FROM customers WHERE id = %s FOR UPDATE', (n,)))], None, False, None, f"auto-{n}-{c['expires_at']:%Y%m%d%H%M%S}", 'By itself')
+                what = ('Renewed by itself', c['username'])
+            except billing.Refused as e:
+                db.connection.rollback(); what = ('Not renewed by itself', f"{c['username']}: {e}") if first else None
+            if what:
+                db.execute("INSERT INTO panel_log (who, event, detail) VALUES ('By itself', %s, %s)", what)
+        db.connection.commit()
+
+
 def apply_changes(db, a):
     """Gives people who are online what they should have now: a new speed without a cut, or a disconnect when their time, data or hours are over.
     Runs every minute. Each change is sent once, and only to connections that this server let in."""
     if not one(db, 'SELECT pg_try_advisory_lock(7718)')[0]:
         return   # the last run is still busy
+    try:
+        renew_by_itself(db)
+        if one(db, "SELECT value FROM settings WHERE key = 'backup_wanted'")[0]:
+            db.execute("UPDATE settings SET value = '' WHERE key = 'backup_wanted'"); db.connection.commit(); backup(db, a)
+    except Exception as e:   # a problem here must never stop the speeds from being updated
+        db.connection.rollback(); print(f'NOTE: {e}', file=sys.stderr)
     db.execute("""SELECT o.id, o.username, coalesce(o.login, o.username) AS login, o.session_id, r.nasname, r.secret, r.coa_port, n.*,
             g.mode AS had_mode, g.rate AS had_rate, g.pool AS had_pool, g.list AS had_list
         FROM online o JOIN customers c ON c.username = o.username JOIN nas r ON r.nasname = host(o.nas) CROSS JOIN LATERAL plan_now(o.username) n LEFT JOIN session_given g ON g.session_id = o.id
@@ -548,6 +575,10 @@ def backup(db, a):
         raise Stop('The backup failed.')
     for old in sorted(f for f in os.listdir(BACKUPS) if f.endswith('.dump'))[:-14]:
         os.remove(f'{BACKUPS}/{old}')
+    names = {f for f in os.listdir(BACKUPS) if f.endswith('.dump')}
+    db.execute('DELETE FROM backups WHERE NOT name = ANY(%s)', (list(names),))
+    for f in names:
+        i = os.stat(f'{BACKUPS}/{f}'); db.execute('INSERT INTO backups VALUES (%s, %s, to_timestamp(%s)) ON CONFLICT DO NOTHING', (f, i.st_size, i.st_mtime))
     print(f'Saved {path}')
 
 

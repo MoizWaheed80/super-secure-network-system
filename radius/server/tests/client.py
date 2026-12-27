@@ -8,7 +8,8 @@ def psql(q): return subprocess.run(['runuser', '-u', 'postgres', '--', 'psql', '
 def end(): print('\nALL PASSED' if not failed else f'\n{len(failed)} FAILED'); raise SystemExit(bool(failed))
 # A plain profile. Tests change only what they need.
 PROFILE = dict(down_kbps=10000, up_kbps=10000, pool='p', price=0, vat=0, enabled=True, kind='Prepaid', limit_time=True, period_amount=1, period_unit='months', month_day=0, grace_days=0, limit_down=0, limit_up=0, limit_total=0, limit_secs=0,
-               daily_down=0, daily_up=0, daily_total=0, daily_secs=0, daily_then='stop', slow_down_kbps=0, slow_up_kbps=0, priority=0, max_price=0, pay_days=0, allow_refund=True, points=0, points_price=0, free_hours=0, free_bytes=0, free_secs=0, next_profile_id=0)
+               daily_down=0, daily_up=0, daily_total=0, daily_secs=0, daily_then='stop', slow_down_kbps=0, slow_up_kbps=0, priority=0, max_price=0, pay_days=0, allow_refund=True, points=0, points_price=0, free_hours=0, free_bytes=0, free_secs=0, next_profile_id=0,
+               quota_then='same', quota_next_profile_id=0, daily_next_profile_id=0, pool_mode='router', ignore_static_ip=False, in_portal=False, site_id=0, is_private=False)
 class P:
     def __init__(s, u, pw): s.c = ''; s.st, _ = s.post('login', username=u, password=pw)
     def _go(s, path, body=None):

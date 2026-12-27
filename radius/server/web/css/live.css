@@ -12,3 +12,8 @@ body.viewer .new,body.viewer #dock .add{visibility:hidden}
 .field[hidden]{display:none}.ticks legend{margin-bottom:2px}.ticks .checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
 .meter{display:grid;gap:7px;margin-top:16px}.meter p{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.meter i{display:block;height:9px;border-radius:9px;background:var(--box);overflow:hidden}.meter i::before{content:"";display:block;height:100%;width:var(--w);background:var(--blue);border-radius:9px}
 .is-off{opacity:.55}
+#seen{display:flex;align-items:center;justify-content:center;gap:8px 18px;flex-wrap:wrap;padding:10px 16px;background:var(--behind);color:var(--btext);font-weight:600}#seen[hidden]{display:none}
+.prices td input{width:120px;min-height:46px;text-align:end;margin-block:2px;border:1px solid transparent;border-radius:14px;background:var(--box);padding:6px 12px}.prices td input:hover{border-color:var(--line)}.prices td input:disabled{opacity:.6}.prices td{vertical-align:middle}.prices td input::placeholder{color:var(--soft);opacity:.85}.said{white-space:pre-wrap;font-weight:400;overflow-wrap:anywhere}
+.id .round [data-do=remove]{margin-inline-start:auto}
+.facts+.btns{margin-top:14px}.ring .long{font-size:27px}
+@media(max-width:640px){.prices th,.prices td{padding-inline:4px;font-size:14px}.prices td input{width:72px;padding:6px 8px;border-radius:10px}}
