@@ -41,7 +41,7 @@ sql -tc "SELECT 1 FROM pg_database WHERE datname='superradius'" | grep -q 1 || s
 sql -c "ALTER DATABASE superradius SET timezone TO 'Asia/Karachi'"
 PGOPTIONS='-c client_min_messages=warning' PGPASSWORD=$(conf admin_password) psql -h 127.0.0.1 -U superradius -1 -qv ON_ERROR_STOP=1 superradius < schema.sql
 L=/usr/local/lib/superradius
-mkdir -p $L; rm -rf $L/web; cp -r lib/*.py web $L/; chmod -R u=rwX,go=rX $L; chmod 755 $L/superradius.py
+mkdir -p $L; rm -rf $L/web; cp -r lib/*.py web schema.sql $L/; chmod -R u=rwX,go=rX $L; chmod 755 $L/superradius.py
 ln -sf $L/superradius.py /usr/local/sbin/superradius
 
 echo "3/5 Setting up RADIUS"

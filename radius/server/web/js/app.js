@@ -24,9 +24,9 @@
     main.replaceChildren(p, node(h`<p class="end-line">${S.db.settings.general.gnrl_footer_text || ''}</p>`)); view.scrollTop = keepScroll ? y : 0;
     document.title = `${head?.querySelector('h1')?.textContent || ''} | ${g.BRAND}`; mark();
   }
-  const owner = () => { const base = current.split('--')[0], alias = base === 'invoice' ? 'invoices' : /^subscribers-(active|expired|offline|today|soon|disabled)$/.test(base) ? 'subscribers' : base; return alias; };
+  const owner = () => { const base = current.split('--')[0], alias = base === 'invoice' ? 'invoices' : /^subscribers-(active|expired|offline|today|tomorrow|soon|disabled|ended-online)$/.test(base) ? 'subscribers' : base; return alias; };
   function mark() { const o = owner(); document.querySelectorAll('#side a[data-r],#dock a[data-r]').forEach((a) => (a.dataset.r.split('--')[0] === o ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'))); side.querySelectorAll('[data-g]').forEach((b) => { const here = !!b.nextElementSibling.querySelector('[aria-current]'); b.classList.toggle('here', here); if (!mini()) { b.setAttribute('aria-expanded', String(here)); b.nextElementSibling.hidden = !here; } }); }
-  const SECTIONS = g.SECTIONS, ORDER = g.MENU.map((_, i) => i), open = (r) => { const n = g.NEED[r.split('--')[0]] ?? g.NEED[r]; return !n || S.can(n); };
+  const SECTIONS = g.SECTIONS, ORDER = g.MENU.map((_, i) => i), open = (r) => { const n = g.NEED[r.split('--')[0]] ?? g.NEED[r]; return !n || (n === 'admin' ? S.isAdmin() : S.can(n)); };
   const menu = () => g.MENU.map(([k, ic, to]) => [k, ic, Array.isArray(to) ? to.filter(([r]) => open(r)) : open(to) ? to : null]);
   const DOCK = () => [['home', 'home', 'Home'], ...(S.can('users.view') ? [['subscribers', 'users', 'Users']] : []), ...(g.App.adds().length ? [null] : []), ...(S.can('bills.view') ? [['invoices', 'wallet', 'Bills']] : [])];
   const by = (id) => document.getElementById(id), mini = () => document.body.classList.contains('mini') && innerWidth >= 860;
@@ -34,7 +34,7 @@
     const m = S.find('managers', S.db.me), opened = new Set([...side.querySelectorAll('[data-g][aria-expanded=true]')].map((b) => b.dataset.g));
     const items = menu();
     side.querySelector('nav').innerHTML = String(h`${ORDER.map((i) => { const [key, ic, to] = items[i], name = say(key), open = opened.has(String(i)); if (!to || Array.isArray(to) && !to.length) return ''; return h`${SECTIONS[i] ? h`<h3>${SECTIONS[i]}</h3>` : ''}${Array.isArray(to) ? h`<div class="grp"><button class="tile" data-g="${i}" aria-expanded="${open}" title="${name}"><span>${icon(ic)}</span><b>${name}</b>${raw(String(icon('down')).replace('class="i"', 'class="i down"'))}</button><div class="sub" ${open ? '' : raw('hidden')}><b>${name}</b>${to.map(([r, l]) => h`<a href="#${r}" data-r="${r}">${say(l)}</a>`)}</div></div>` : h`<a class="tile" href="#${to}" data-r="${to}" title="${name}"><span>${icon(ic)}</span><b>${name}</b></a>`}`; })}`);
-    by('who').innerHTML = String(h`${icon(m.role === 'manager' ? 'wallet' : 'tie')}<span><b>${m.username}</b><small>${m.role === 'manager' ? S.money(m.balance) : m.role_name}</small></span>`);
+    by('who').innerHTML = String(h`${icon(g.K.balance(m) ? 'wallet' : 'tie')}<span><b>${m.username}</b><small>${g.K.balance(m) ? S.money(m.balance) : m.role_name}</small></span>`);
     by('dock').innerHTML = String(h`${DOCK().map((d) => (d ? h`<a href="#${d[0]}" data-r="${d[0]}"><span>${icon(d[1])}</span>${d[2]}</a>` : h`<button class="add" data-create aria-label="Add"><span>${icon('plus')}</span></button>`))}<button id="more"><span>${icon('menu')}</span>More</button>`);
     let bar = by('seen'); if (m.seen_by && !bar) { bar = node(h`<div id="seen" role="status"><span></span><button class="btn">Back to my account</button></div>`); bar.querySelector('button').onclick = () => S.call('see-as', {}).then(() => { location.hash = 'managers'; location.reload(); }, (e) => toast(e.message, true)); view.prepend(bar); }
     if (bar) { bar.hidden = !m.seen_by; bar.querySelector('span').textContent = `You see the app as ${m.username}. You can look, but not change anything.`; }

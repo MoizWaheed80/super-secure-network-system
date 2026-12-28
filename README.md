@@ -4,7 +4,7 @@ Everything we build for our internet service, in one place.
 
 | Folder | What it is | Now |
 |---|---|---|
-| [`radius/`](radius/) | Our own RADIUS server and web panel for a MikroTik router | Version 6. Parts of the public copy are left out on purpose |
+| [`radius/`](radius/) | Our own RADIUS server and web panel for a MikroTik router | Version 7. Parts of the public copy are left out on purpose |
 | [`web/`](web/) | Our website | Not added here yet |
 | [`app/`](app/) | Sub-Dealer Tracker, our app for sub-dealers | Not added here yet |
 

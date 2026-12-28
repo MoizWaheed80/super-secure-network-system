@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS panel_log (id bigserial PRIMARY KEY, at timestamptz N
 
 -- Managers are panel users with a balance. An empty manager_id means the customer belongs to the main office.
 ALTER TABLE panel_users DROP CONSTRAINT IF EXISTS panel_users_role_check;
-ALTER TABLE panel_users ADD CONSTRAINT panel_users_role_check CHECK (role IN ('admin', 'manager', 'viewer', 'staff')),
+ALTER TABLE panel_users ADD CONSTRAINT panel_users_role_check CHECK (role IN ('admin', 'manager', 'viewer', 'staff', 'cashier')),
   ADD COLUMN IF NOT EXISTS parent_id int REFERENCES panel_users, ADD COLUMN IF NOT EXISTS full_name text, ADD COLUMN IF NOT EXISTS phone text,
   ADD COLUMN IF NOT EXISTS discount_rate numeric(5,2) NOT NULL DEFAULT 0 CHECK (discount_rate BETWEEN 0 AND 100),
   ADD COLUMN IF NOT EXISTS balance numeric(14,2) NOT NULL DEFAULT 0 CHECK (balance >= 0),
@@ -132,7 +132,7 @@ INSERT INTO roles (key, name, kind, perms) VALUES
 ON CONFLICT DO NOTHING;
 ALTER TABLE panel_users DROP CONSTRAINT IF EXISTS panel_users_role_check;
 UPDATE panel_users SET role = 'staff' WHERE role = 'viewer';
-ALTER TABLE panel_users ADD CONSTRAINT panel_users_role_check CHECK (role IN ('admin', 'manager', 'staff')),
+ALTER TABLE panel_users ADD CONSTRAINT panel_users_role_check CHECK (role IN ('admin', 'manager', 'staff', 'cashier')),
   ADD COLUMN IF NOT EXISTS role_id int REFERENCES roles, ADD COLUMN IF NOT EXISTS perms text[], ADD COLUMN IF NOT EXISTS email text UNIQUE CHECK (email = lower(btrim(email)) AND email LIKE '%_@_%'),
   ADD COLUMN IF NOT EXISTS must_change boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS last_login timestamptz, ADD COLUMN IF NOT EXISTS notes text,
   ADD COLUMN IF NOT EXISTS debt_limit numeric(14,2) NOT NULL DEFAULT 0 CHECK (debt_limit >= 0), ADD COLUMN IF NOT EXISTS max_users int NOT NULL DEFAULT 0 CHECK (max_users >= 0);
@@ -186,6 +186,34 @@ INSERT INTO settings VALUES ('backup_wanted', '') ON CONFLICT DO NOTHING;
 WITH once AS (INSERT INTO settings VALUES ('roles_version', '6') ON CONFLICT DO NOTHING RETURNING 1)
 UPDATE roles SET perms = perms || CASE key WHEN 'look' THEN '{tickets.view}'::text[] ELSE '{tickets.view,tickets.edit}' END WHERE key IS NOT NULL AND EXISTS (SELECT 1 FROM once);
 
+-- Billing up to a fixed day of the month (month_day). full: the whole price each time. full_until: the whole price up to the day full_to_day, then only the days that are left. by_days: always only the days that are left.
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS bill_mode text NOT NULL DEFAULT 'full' CHECK (bill_mode IN ('full', 'full_until', 'by_days')),
+  ADD COLUMN IF NOT EXISTS full_to_day int NOT NULL DEFAULT 10 CHECK (full_to_day BETWEEN 1 AND 28),
+  ADD COLUMN IF NOT EXISTS speed_percent int NOT NULL DEFAULT 100 CHECK (speed_percent BETWEEN 5 AND 500);   -- the speed control changes this one, so the normal speed is never lost
+-- A rule can also be a multiple of the normal speed, such as 2 or 3 times.
+ALTER TABLE profile_rules ADD COLUMN IF NOT EXISTS times numeric(4,2) NOT NULL DEFAULT 0 CHECK (times BETWEEN 0 AND 20), DROP CONSTRAINT IF EXISTS profile_rules_check, DROP CONSTRAINT IF EXISTS profile_rules_speed;
+ALTER TABLE profile_rules ADD CONSTRAINT profile_rules_speed CHECK (target <> 'speed' OR times > 0 OR down_kbps > 0 AND up_kbps > 0);
+INSERT INTO settings VALUES ('expired_profile', '') ON CONFLICT DO NOTHING;   -- the profile that everyone moves to at the end, unless their own profile says something else
+
+-- A cashier has a balance too, but no users of their own.
+ALTER TABLE roles DROP CONSTRAINT IF EXISTS roles_kind_check; ALTER TABLE roles ADD CONSTRAINT roles_kind_check CHECK (kind IN ('manager', 'staff', 'cashier'));
+ALTER TABLE panel_users DROP CONSTRAINT IF EXISTS panel_users_role_check;
+ALTER TABLE panel_users ADD CONSTRAINT panel_users_role_check CHECK (role IN ('admin', 'manager', 'staff', 'cashier')),
+  ADD COLUMN IF NOT EXISTS profile_ids int[];   -- the only profiles this person may give to users. Empty (NULL): every profile that the one above them may
+WITH once AS (UPDATE settings SET value = '7' WHERE key = 'roles_version' AND value = '6' RETURNING 1),
+  r AS (UPDATE roles SET perms = perms || CASE key WHEN 'manager' THEN '{users.rename,users.delete,managers.edit,managers.transfer,profiles.prices}'::text[] ELSE '{}' END, kind = CASE key WHEN 'cashier' THEN 'cashier' ELSE kind END WHERE key IS NOT NULL AND EXISTS (SELECT 1 FROM once)),
+  m AS (UPDATE customers SET mac_lock = NULL WHERE mac_lock IS NOT NULL AND EXISTS (SELECT 1 FROM once)),   -- the device lock is gone, so nobody may stay locked by it
+  -- A manager may only sell what the one above them may, so those above keep what their people already sell.
+  a AS (WITH RECURSIVE up AS (SELECT p.id AS profile, u.parent_id AS id FROM profiles p JOIN panel_users u ON u.id = ANY(p.allowed_managers) UNION SELECT up.profile, u.parent_id FROM up JOIN panel_users u ON u.id = up.id)
+    UPDATE profiles p SET allowed_managers = ARRAY(SELECT DISTINCT x FROM unnest(p.allowed_managers || ARRAY(SELECT up.id FROM up WHERE up.profile = p.id AND up.id IS NOT NULL)) x) WHERE p.is_private AND EXISTS (SELECT 1 FROM once))
+UPDATE panel_users SET role = 'cashier' WHERE role = 'staff' AND role_id = (SELECT id FROM roles WHERE key = 'cashier') AND EXISTS (SELECT 1 FROM once);
+
+-- Bank accounts that customers pay into.
+CREATE TABLE IF NOT EXISTS accounts (id serial PRIMARY KEY, name text NOT NULL UNIQUE CHECK (name <> ''), holder text, number text, enabled boolean NOT NULL DEFAULT true);
+-- The speed of each connection between two reports of the router, for the live graph. Kept for two days.
+CREATE TABLE IF NOT EXISTS speed_samples (username text NOT NULL, at timestamptz NOT NULL DEFAULT now(), secs real NOT NULL, down_bytes bigint NOT NULL, up_bytes bigint NOT NULL);
+CREATE INDEX IF NOT EXISTS speed_samples_user ON speed_samples (username, at); CREATE INDEX IF NOT EXISTS speed_samples_at ON speed_samples (at);
+
 CREATE SEQUENCE IF NOT EXISTS invoice_number;
 CREATE TABLE IF NOT EXISTS invoices (
   id serial PRIMARY KEY, number text NOT NULL UNIQUE DEFAULT 'INV-' || lpad(nextval('invoice_number')::text, 6, '0'),
@@ -206,6 +234,17 @@ ALTER TABLE activations ADD COLUMN IF NOT EXISTS loan numeric(12,2) NOT NULL DEF
   ADD COLUMN IF NOT EXISTS before jsonb;   -- the customer's counters just before, so a refund can put them back
 ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paid_by text;   -- who took the money
 UPDATE invoices SET paid_by = created_by WHERE paid_at IS NOT NULL AND paid_by IS NULL;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS account_id int REFERENCES accounts, ADD COLUMN IF NOT EXISTS reference text,   -- the bank account the money went to, and the number of the transfer
+  ADD COLUMN IF NOT EXISTS checked_at timestamptz, ADD COLUMN IF NOT EXISTS checked_by text,                                  -- someone saw this money in the bank
+  ADD COLUMN IF NOT EXISTS promise date, ADD COLUMN IF NOT EXISTS promise_note text;                                          -- when the customer said they will pay, and a private note
+-- payer_id: whose balance was charged "cost". Empty: nobody's.
+ALTER TABLE activations ADD COLUMN IF NOT EXISTS payer_id int REFERENCES panel_users, ADD COLUMN IF NOT EXISTS times int NOT NULL DEFAULT 1, ADD COLUMN IF NOT EXISTS given_back numeric(12,2) NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS part_refunded_at timestamptz;
+UPDATE activations SET payer_id = manager_id WHERE payer_id IS NULL AND manager_id IS NOT NULL AND cost > 0;
+-- Who keeps how much of each renewal. An empty manager is the main office. moved: it was added to their balance.
+CREATE TABLE IF NOT EXISTS shares (activation_id int NOT NULL REFERENCES activations, manager_id int REFERENCES panel_users, keep numeric(12,2) NOT NULL, moved boolean NOT NULL DEFAULT false, UNIQUE NULLS NOT DISTINCT (activation_id, manager_id));
+CREATE INDEX IF NOT EXISTS shares_manager ON shares (manager_id);
+WITH old AS (SELECT * FROM activations a WHERE NOT EXISTS (SELECT 1 FROM shares s WHERE s.activation_id = a.id))
+INSERT INTO shares SELECT id, NULL::int, CASE WHEN manager_id IS NULL THEN user_price ELSE cost END, false FROM old UNION ALL SELECT id, manager_id, user_price - cost, false FROM old WHERE manager_id IS NOT NULL;
 
 -- Every change of a manager's balance. The panel can add lines but never change or remove them.
 CREATE TABLE IF NOT EXISTS journal (
@@ -276,6 +315,11 @@ CREATE OR REPLACE FUNCTION list_price(p_manager int, p_profile int, OUT price nu
       EXISTS (SELECT 1 FROM l WHERE d = 0 AND l.price IS NOT NULL) AS own FROM profiles p WHERE p.id = p_profile)
   SELECT CASE WHEN own THEN b ELSE b - round(b * coalesce((SELECT discount_rate FROM up WHERE d = 0), 0) / 100, 2) END, u FROM base $$;
 
+-- May this person give this profile to a user? Everyone above them must be allowed to as well. The main office may give every profile.
+CREATE OR REPLACE FUNCTION may_sell(p_account int, p_profile int) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  WITH RECURSIVE up AS (SELECT id, parent_id, role, profile_ids, 0 AS d FROM panel_users WHERE id = p_account UNION ALL SELECT u.id, u.parent_id, u.role, u.profile_ids, up.d + 1 FROM panel_users u JOIN up ON u.id = up.parent_id WHERE up.d < 50)
+  SELECT coalesce(bool_and((up.profile_ids IS NULL OR p.id = ANY(up.profile_ids)) AND (up.role <> 'manager' OR NOT p.is_private OR up.id = ANY(p.allowed_managers))), true) FROM up, profiles p WHERE p.id = p_profile $$;
+
 -- A new username everywhere at once, so the use, connections and history stay with the person.
 CREATE OR REPLACE FUNCTION rename_customer(p_id int, p_new text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE old text;
@@ -285,7 +329,7 @@ BEGIN
   DELETE FROM usage_daily WHERE username = p_new;   -- left behind by a name that nobody had
   UPDATE usage_daily SET username = p_new WHERE username = old;
   UPDATE sessions SET login = coalesce(login, username), username = p_new WHERE username = old;
-  UPDATE auth_log SET username = p_new WHERE username = old;
+  UPDATE auth_log SET username = p_new WHERE username = old; UPDATE speed_samples SET username = p_new WHERE username = old;
   UPDATE ip_leases SET username = p_new WHERE username = old;
 END $$;
 CREATE OR REPLACE FUNCTION rename_account(p_id int, p_new text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
@@ -295,7 +339,7 @@ BEGIN
   UPDATE panel_users SET username = p_new WHERE id = p_id;
   UPDATE panel_users SET created_by = p_new WHERE created_by = old; UPDATE customers SET created_by = p_new WHERE created_by = old;
   UPDATE panel_log SET who = p_new WHERE who = old; UPDATE journal SET who = p_new WHERE who = old;
-  UPDATE invoices SET created_by = p_new WHERE created_by = old; UPDATE invoices SET paid_by = p_new WHERE paid_by = old;
+  UPDATE invoices SET created_by = p_new WHERE created_by = old; UPDATE invoices SET paid_by = p_new WHERE paid_by = old; UPDATE invoices SET checked_by = p_new WHERE checked_by = old;
   UPDATE activations SET created_by = p_new WHERE created_by = old; UPDATE extra_time SET who = p_new WHERE who = old;
   UPDATE tickets SET created_by = p_new WHERE created_by = old; UPDATE ticket_notes SET who = p_new WHERE who = old;
 END $$;
@@ -304,8 +348,20 @@ CREATE OR REPLACE FUNCTION erase_customer(p_id int) RETURNS void LANGUAGE plpgsq
 DECLARE old text;
 BEGIN
   DELETE FROM customers WHERE id = p_id AND deleted_at IS NOT NULL RETURNING username INTO old;
-  DELETE FROM usage_daily WHERE username = old; DELETE FROM sessions WHERE username = old; DELETE FROM auth_log WHERE username = old; DELETE FROM ip_leases WHERE username = old;
+  DELETE FROM usage_daily WHERE username = old; DELETE FROM sessions WHERE username = old; DELETE FROM auth_log WHERE username = old; DELETE FROM speed_samples WHERE username = old; DELETE FROM ip_leases WHERE username = old;
 END $$;
+
+-- A profile with the speed control worked in. At 100 percent nothing changes.
+CREATE OR REPLACE FUNCTION tuned(p profiles) RETURNS profiles LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  IF p.speed_percent <> 100 THEN
+    p.down_kbps := greatest(p.down_kbps::bigint * p.speed_percent / 100, 1); p.up_kbps := greatest(p.up_kbps::bigint * p.speed_percent / 100, 1); p.burst := tuned_burst(p.burst, p.speed_percent / 100.0);
+    p.slow_down_kbps := p.slow_down_kbps::bigint * p.speed_percent / 100; p.slow_up_kbps := p.slow_up_kbps::bigint * p.speed_percent / 100;
+  END IF;
+  RETURN p;
+END $$;
+CREATE OR REPLACE FUNCTION tuned_burst(b int[], x numeric) RETURNS int[] LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN cardinality(b) = 6 THEN ARRAY[greatest(b[1] * x, 1)::int, greatest(b[2] * x, 1)::int, greatest(b[3] * x, 1)::int, greatest(b[4] * x, 1)::int, b[5], b[6]] ELSE b END $$;
 
 -- What a customer gets at this moment. The login, the router update and the panel all use this one answer.
 -- mode: normal, slow (daily limit), rule:N, or ended (the profile is over but they may still connect). When allowed is false, mode says why.
@@ -316,7 +372,7 @@ DECLARE
 BEGIN
   SELECT * INTO c FROM customers WHERE username = p_username;
   IF NOT FOUND THEN allowed := false; mode := 'unknown username'; RETURN; END IF;
-  SELECT * INTO p FROM profiles WHERE id = c.profile_id;
+  SELECT * INTO p FROM profiles WHERE id = c.profile_id; p := tuned(p);
   profile_id := p.id; allowed := false;
   IF NOT c.enabled THEN mode := 'disabled'; RETURN; END IF;
   l_total := CASE WHEN c.trial AND p.free_bytes > 0 THEN p.free_bytes ELSE p.limit_total END;
@@ -326,10 +382,10 @@ BEGIN
     WHEN l_secs > 0 AND c.used_secs >= l_secs THEN 'online time used up' END;
   IF over IS NOT NULL THEN
     IF over <> 'expired' AND p.quota_then = 'stop' THEN mode := over; RETURN; END IF;
-    next_id := CASE WHEN over <> 'expired' AND p.quota_then = 'profile' THEN p.quota_next_profile_id ELSE p.next_profile_id END;
+    next_id := CASE WHEN over <> 'expired' AND p.quota_then = 'profile' THEN p.quota_next_profile_id ELSE coalesce(p.next_profile_id, (SELECT x.id FROM profiles x WHERE x.id::text = setting('expired_profile') AND x.id <> p.id AND coalesce(p.expired_pool, '') = '')) END;
     pool := coalesce(nullif(p.expired_pool, ''), nullif(setting('expired_pool'), ''));
     IF next_id IS NOT NULL THEN
-      SELECT * INTO n FROM profiles WHERE id = next_id;
+      SELECT * INTO n FROM profiles WHERE id = next_id; n := tuned(n);
       profile_id := n.id; rate := speed_text(n.down_kbps, n.up_kbps, n.burst, n.priority); list := nullif(n.address_list, ''); pool := coalesce(nullif(p.expired_pool, ''), pool_of(n), pool);
     ELSIF pool IS NOT NULL THEN rate := setting('expired_rate');
     ELSE mode := over; RETURN; END IF;
@@ -340,7 +396,7 @@ BEGIN
   pool := pool_of(p); list := nullif(p.address_list, ''); mode := 'normal'; rate := speed_text(p.down_kbps, p.up_kbps, p.burst, p.priority);
   IF p.daily_down > 0 AND d.down_bytes >= p.daily_down OR p.daily_up > 0 AND d.up_bytes >= p.daily_up OR p.daily_total > 0 AND today >= p.daily_total OR p.daily_secs > 0 AND d.seconds >= p.daily_secs THEN
     IF p.daily_then = 'profile' AND p.daily_next_profile_id IS NOT NULL THEN
-      SELECT * INTO n FROM profiles WHERE id = p.daily_next_profile_id;
+      SELECT * INTO n FROM profiles WHERE id = p.daily_next_profile_id; n := tuned(n);
       profile_id := n.id; rate := speed_text(n.down_kbps, n.up_kbps, n.burst, n.priority); list := nullif(n.address_list, ''); pool := coalesce(pool_of(n), pool);
     ELSIF p.daily_then <> 'slow' OR p.slow_down_kbps = 0 OR p.slow_up_kbps = 0 THEN mode := 'daily limit reached'; RETURN;
     ELSE rate := speed_text(p.slow_down_kbps, p.slow_up_kbps, '{}', p.priority); END IF;
@@ -354,7 +410,8 @@ BEGIN
     IF FOUND THEN
       IF r.target = 'stop' THEN mode := 'stopped by a speed rule'; RETURN; END IF;
       mode := 'rule:' || r.id;
-      IF r.target = 'speed' THEN rate := speed_text(r.down_kbps, r.up_kbps, r.burst, p.priority); ELSE pool := r.pool; END IF;
+      IF r.target = 'speed' AND r.times > 0 THEN rate := speed_text((p.down_kbps * r.times)::int, (p.up_kbps * r.times)::int, tuned_burst(p.burst, r.times), p.priority);
+      ELSIF r.target = 'speed' THEN rate := speed_text(greatest(r.down_kbps::bigint * p.speed_percent / 100, 1)::int, greatest(r.up_kbps::bigint * p.speed_percent / 100, 1)::int, tuned_burst(r.burst, p.speed_percent / 100.0), p.priority); ELSE pool := r.pool; END IF;
     END IF;
   END IF;
   allowed := true;
@@ -378,6 +435,23 @@ BEGIN
   e := base + long;
   IF p.end_time IS NOT NULL THEN e := CASE WHEN date_trunc('day', e) + p.end_time < e THEN date_trunc('day', e) + interval '1 day' + p.end_time ELSE date_trunc('day', e) + p.end_time END; END IF;
   RETURN e;
+END $$;
+
+-- When a renewal of p_times periods would end, and which part of the first month is paid: days of of_days. Both are empty when the whole price counts.
+-- The day of the renewal counts as a day. Someone who renews early starts on the day after their old end.
+CREATE OR REPLACE FUNCTION period_bill(p profiles, p_old timestamptz, p_grace int, p_times int, OUT until timestamptz, OUT days int, OUT of_days int) LANGUAGE plpgsql STABLE AS $$
+DECLARE kept boolean; d date; n date; prev date;
+BEGIN
+  p.period_amount := p.period_amount * p_times;
+  until := period_end(p, p_old, p_grace);
+  IF p.bill_mode = 'full' OR NOT p.limit_time OR p.month_day = 0 THEN RETURN; END IF;
+  kept := coalesce(p_old + make_interval(days => p_grace) > now(), false);
+  d := CASE WHEN kept THEN p_old::date ELSE current_date END;
+  n := (date_trunc('month', d) + make_interval(days => p.month_day - 1))::date; IF d >= n THEN n := (n + interval '1 month')::date; END IF;
+  prev := (n - interval '1 month')::date; of_days := n - prev;
+  days := least(n - d + CASE WHEN kept OR p.end_time < time '12:00' THEN 0 ELSE 1 END, of_days);
+  IF p.bill_mode = 'full_until' AND d <= prev + (p.full_to_day - p.month_day) THEN days := of_days; END IF;
+  until := n + coalesce(p.end_time, time '23:59:59') + make_interval(months => p_times - 1);
 END $$;
 
 INSERT INTO settings VALUES ('moving', '1') ON CONFLICT DO NOTHING;
@@ -426,6 +500,9 @@ CREATE OR REPLACE VIEW radreply AS SELECT c.id, c.username, r.attribute, r.value
 CREATE OR REPLACE FUNCTION count_use() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 BEGIN
   UPDATE customers SET used_down = used_down + NEW.down_bytes - OLD.down_bytes, used_up = used_up + NEW.up_bytes - OLD.up_bytes, used_secs = used_secs + NEW.seconds - OLD.seconds WHERE username = NEW.username;
+  IF NEW.updated_at > OLD.updated_at + interval '1 second' THEN
+    INSERT INTO speed_samples VALUES (NEW.username, now(), extract(epoch FROM NEW.updated_at - OLD.updated_at), NEW.down_bytes - OLD.down_bytes, NEW.up_bytes - OLD.up_bytes);
+  END IF;
   IF NEW.seconds > OLD.seconds THEN
     INSERT INTO usage_daily (username, day, seconds) VALUES (NEW.username, current_date, NEW.seconds - OLD.seconds) ON CONFLICT (username, day) DO UPDATE SET seconds = usage_daily.seconds + excluded.seconds;
   END IF;
@@ -494,6 +571,7 @@ CREATE OR REPLACE FUNCTION maintain() RETURNS void LANGUAGE sql AS $$
   UPDATE sessions SET stopped_at = updated_at, cause = 'Lost' WHERE stopped_at IS NULL
     AND updated_at <= now() - make_interval(secs => 3 * setting('interim_seconds')::int + 60);
   DELETE FROM auth_log WHERE at < now() - interval '30 days';
+  DELETE FROM speed_samples WHERE at < now() - interval '2 days';
   DELETE FROM panel_tries WHERE at < now() - interval '1 day';
   DELETE FROM panel_sessions WHERE seen_at < now() - interval '1 day' $$;
 
@@ -519,4 +597,8 @@ GRANT DELETE ON panel_users TO srpanel;
 GRANT SELECT, INSERT, UPDATE ON tickets TO srpanel;
 GRANT SELECT, INSERT ON ticket_notes, extra_time TO srpanel;
 GRANT EXECUTE ON FUNCTION list_price, rename_customer, rename_account, erase_customer TO srpanel;
+GRANT EXECUTE ON FUNCTION may_sell, period_bill, tuned, tuned_burst TO srpanel;
+GRANT SELECT, INSERT, UPDATE ON shares, accounts TO srpanel;
+GRANT DELETE ON accounts TO srpanel;
+GRANT SELECT ON speed_samples TO srpanel;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO srpanel;

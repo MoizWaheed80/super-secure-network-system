@@ -249,3 +249,46 @@ The files of version 1 were not kept.
 | `web/js/ui.js` | changed | 3 | 2 |
 
 </details>
+
+## Version 7: billing types, cashier balances and more money tools (28 December 2026, 19:26)
+
+**What changed**
+- A profile can be billed in three ways: the full month until a chosen day (after it, only the days that are left), always only the days that are left, or the same date next month. A user can renew for 1 to 12 months.
+- Cashiers pay from their own balance, and their manager gets a part. Staff can send balance to each other.
+- Bank accounts with payments to check, unpaid bills with a promised day, bills as PDF or picture, and money back for unused days.
+- Double or triple speed by the hour, one speed control for all profiles, a live graph, import and export, and a backup to download.
+- Each person can be given only some profiles, and Home shows more numbers.
+- MAC lock was removed.
+
+**Problems**
+- The bill settings form hid its new boxes from our own browser test. Fixed.
+- Three screens were too wide on a phone. Fixed.
+
+**Result:** all checks passed on computer, phone and a practice MikroTik, and with 1,500 test users. The update from version 6 kept all data. Not tested yet: the update on the real PC, and putting a downloaded backup on a new machine. Customers cannot pay online yet.
+
+**About the files here:** the code with the money rules is left out of the public copy, on purpose, so the panel does not start if you download it.
+
+<details><summary>Every file that changed in this version (18)</summary>
+
+| File | What | Lines added | Lines removed |
+|---|---|---|---|
+| `README.md` | changed | 6 | 0 |
+| `install.sh` | changed | 1 | 1 |
+| `lib/panel.py` | changed | 366 | 83 |
+| `lib/superradius.py` | changed | 59 | 28 |
+| `nginx.conf` | changed | 1 | 1 |
+| `schema.sql` | changed | 92 | 10 |
+| `tests/demand_check.py` | new | 113 | 0 |
+| `tests/office_check.py` | changed | 5 | 6 |
+| `tests/panel_check.mjs` | changed | 6 | 6 |
+| `tests/profile_check.py` | changed | 2 | 2 |
+| `tests/real_mikrotik.py` | changed | 3 | 0 |
+| `web/css/live.css` | changed | 16 | 0 |
+| `web/index.html` | changed | 1 | 0 |
+| `web/js/app.js` | changed | 3 | 3 |
+| `web/js/more.js` | new | 128 | 0 |
+| `web/js/office.js` | changed | 11 | 11 |
+| `web/js/pages.js` | changed | 102 | 80 |
+| `web/js/store.js` | changed | 1 | 1 |
+
+</details>

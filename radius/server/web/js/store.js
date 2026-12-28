@@ -1,6 +1,6 @@
 // The panel's data, read from the server. Nothing is kept in the browser.
 (function (g) {
-  const EMPTY = { users: [], profiles: [], nas: [], hours: [], settings: {}, managers: [], roles: [], groups: [], team: [], me: 0 };
+  const EMPTY = { users: [], profiles: [], nas: [], hours: [], settings: {}, managers: [], roles: [], groups: [], team: [], accounts: [], prices: [], sites: [], pools: [], me: 0 };
   let db = { ...EMPTY, settings: { general: {} } };
   async function call(path, body) {
     let r;

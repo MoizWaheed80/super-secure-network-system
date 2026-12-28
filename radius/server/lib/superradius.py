@@ -1,11 +1,11 @@
 #!/usr/bin/python3.12
 """Super Radius: customers, routers and sessions from the command line. Run with sudo."""
-import argparse, base64, configparser, csv, datetime as dt, getpass, hashlib, ipaddress, os, re, secrets, subprocess, sys, tempfile, zipfile
+import argparse, base64, configparser, csv, datetime as dt, getpass, hashlib, ipaddress, os, re, secrets, shutil, subprocess, sys, tempfile, time, zipfile
 import xml.etree.ElementTree as ET
 from decimal import Decimal
 import psycopg2, psycopg2.extras
 
-CONFIG, BACKUPS = '/etc/superradius/config.ini', '/var/backups/superradius'
+CONFIG, BACKUPS, DOWNLOADS = '/etc/superradius/config.ini', '/var/backups/superradius', '/var/lib/superradius'
 
 
 class Stop(Exception):
@@ -186,7 +186,9 @@ def customers(db, a):
 NAMES = {'username': {'username', 'user', 'login', 'user name'}, 'password': {'password', 'pass', 'ct password', 'clear text password', 'cleartext password'}, 'profile': {'profile', 'profile name', 'package', 'plan', 'service'},
          'expires_at': {'expiration', 'expiry', 'expires', 'expiration date', 'expiry date'}, 'full_name': {'full name', 'name', 'customer name'},
          'first': {'firstname', 'first name'}, 'last': {'lastname', 'last name'}, 'phone': {'phone', 'mobile', 'phone number'}, 'address': {'address'},
-         'static_ip': {'static ip'}, 'mac_lock': {'mac lock'}, 'enabled': {'enabled', 'status'}, 'notes': {'notes', 'comments'}, 'manager': {'manager', 'owner', 'parent', 'parent name', 'manager name', 'parent username'}}
+         'static_ip': {'static ip'}, 'city': {'city'}, 'email': {'email'}, 'national_id': {'national id', 'cnic'}, 'company': {'company'}, 'contract_id': {'contract id'}, 'max_sessions': {'max sessions'}, 'enabled': {'enabled', 'status'}, 'notes': {'notes', 'comments'}, 'manager': {'manager', 'owner', 'parent', 'parent name', 'manager name', 'parent username'}}
+
+MORE = ('city', 'email', 'national_id', 'company', 'contract_id', 'max_sessions')   # saved as they are, when the file has them
 
 
 def speed_in(name):
@@ -213,11 +215,11 @@ def create_missing(db, a, rows, found, profiles, managers):
             managers[n.lower()] = one(db, "INSERT INTO panel_users (username, password_hash, role, enabled) VALUES (%s,%s,'manager',false) RETURNING id", (n.lower(), hash_password(secrets.token_hex(16))))[0]
             people.append(n)
     if new:
-        print('New plans: ' + ', '.join(new) + '. Set their prices in the app, and check the speeds.')
+        a.say('New profiles: ' + ', '.join(new) + '. Set their prices in the app, and check the speeds.')
     if unclear:
-        print('The speed is not in the name of: ' + ', '.join(unclear) + '. They show 1 kbps until you set the speed in the app.')
+        a.say('The speed is not in the name of: ' + ', '.join(unclear) + '. They show 1 kbps until you set the speed in the app.')
     if people:
-        print('New managers, not able to sign in yet: ' + ', '.join(people))
+        a.say('New managers, not able to sign in yet: ' + ', '.join(people))
 
 
 def read_xlsx(path):
@@ -271,6 +273,8 @@ def read_xlsx(path):
 
 
 def import_csv(db, a):
+    a.say = getattr(a, 'say', print)   # the panel collects the lines to show them
+    end = getattr(a, 'expires', None)     # a new end date for everyone in the file
     plain_numbers = set()
     if zipfile.is_zipfile(a.file):
         rows, plain_numbers = read_xlsx(a.file)
@@ -293,10 +297,10 @@ def import_csv(db, a):
             found[field] = i
         else:
             extra.append(h)
-    print('Columns used: ' + ', '.join(f'{f} = "{rows[0][i]}"' for f, i in found.items()))
+    a.say('Columns used: ' + ', '.join(f'{f} = "{rows[0][i]}"' for f, i in found.items()))
     if extra:
-        print('Columns ignored: ' + ', '.join(extra))
-    missing = [f for f in ('username', 'password', 'profile', 'expires_at') if f not in found and not (f == 'password' and a.no_passwords)]
+        a.say('Columns ignored: ' + ', '.join(extra))
+    missing = [f for f in ('username', 'password', 'profile', 'expires_at') if f not in found and not (f == 'password' and a.no_passwords) and not (f == 'expires_at' and end)]
     if missing:
         raise Stop('The file has no column for: ' + ', '.join(missing) + '. If it has another name, add for example --map password="PIN code"')
     db.execute('SELECT name, id FROM profiles')
@@ -329,54 +333,59 @@ def import_csv(db, a):
             if v['profile'].lower() not in profiles:
                 unknown[v['profile']] = unknown.get(v['profile'], 0) + 1
                 raise ValueError(f'{u} has the unknown profile "{v["profile"]}"')
-            if not v['expires_at']:
+            if not end and not v['expires_at']:
                 raise ValueError(f'{u} has no expiry date')
             owner = v.get('manager', '').lower()
             if owner and owner not in managers:
                 raise ValueError(f'{u} belongs to "{v["manager"]}", who has no panel account yet')
             state = v.get('enabled', '').lower()
-            good.append(dict(username=u, manager_id=managers.get(owner), password=known, profile_id=profiles[v['profile'].lower()], expires_at=date(v['expires_at'], a.date_format),
+            good.append(dict(username=u, manager_id=managers.get(owner), password=known, profile_id=profiles[v['profile'].lower()], expires_at=end or date(v['expires_at'], a.date_format),
                              enabled=state not in ('0', 'no', 'false', 'disabled'), full_name=v.get('full_name') or f"{v.get('first', '')} {v.get('last', '')}".strip() or None,
                              phone=v.get('phone') or None, address=v.get('address') or None, notes=v.get('notes') or None,
-                             static_ip=str(ipaddress.ip_address(v['static_ip'])) if v.get('static_ip', '') not in ('', '0', '0.0.0.0') else None, mac_lock=mac(v['mac_lock']) if v.get('mac_lock') else None))
+                             static_ip=str(ipaddress.ip_address(v['static_ip'])) if v.get('static_ip', '') not in ('', '0', '0.0.0.0') else None))
+            for k in MORE:
+                if k in found:
+                    good[-1][k] = (int(v[k] or 1) if k == 'max_sessions' else v[k] or None)
         except ValueError as e:
             problems.append(f'  line {line}: {e}')
     if unknown:
-        print('Create these profiles first: ' + ', '.join(f'"{n}" ({c} customers)' for n, c in unknown.items()))
+        a.say('Create these profiles first: ' + ', '.join(f'"{n}" ({c} customers)' for n, c in unknown.items()))
     if problems:
-        print(f'{len(problems)} lines have a problem:'); print('\n'.join(problems[:20]))
+        a.say(f'{len(problems)} lines have a problem:'); a.say('\n'.join(problems[:20]))
         if len(problems) > 20:
-            print(f'  and {len(problems) - 20} more')
+            a.say(f'  and {len(problems) - 20} more')
     if digits:
-        print(f'CHECK: Excel kept {digits} passwords as numbers, so zeros at the front may be lost. Compare one with Daddy SAS before you save.')
+        a.say(f'CHECK: Excel kept {digits} passwords as numbers, so zeros at the front may be lost. Compare one with Daddy SAS before you save.')
     now = dt.datetime.now()
-    print(f"{sum(bool(c['password']) for c in good)} of them have a password.")
-    print(f"{len(good)} customers are ready: {sum(c['expires_at'] > now for c in good)} active, {sum(c['expires_at'] <= now for c in good)} expired.")
+    a.say(f"{sum(bool(c['password']) for c in good)} of them have a password.")
+    a.say(f"{len(good)} customers are ready: {sum(c['expires_at'] > now for c in good)} active, {sum(c['expires_at'] <= now for c in good)} expired.")
     if a.ask and good:
         a.apply = a.skip_bad = input('\nSave these customers? Type yes and press Enter: ').strip().lower() == 'yes'
     if not a.apply:
-        db.connection.rollback()
-        return print('Nothing was saved.') if a.ask else print('Nothing was saved. When this looks right, run it again with --apply at the end.')
+        if a.say is print:
+            db.connection.rollback(); print('Nothing was saved.' if a.ask else 'Nothing was saved. When this looks right, run it again with --apply at the end.')
+        return len(good)
     if problems and not a.skip_bad:
         raise Stop('Nothing was saved. Fix the lines above, or add --skip-bad to leave them out.')
     cols = list(good[0]) if good else []
     if good:
         # Columns that the file does not have keep what is already saved.
-        optional = {'manager_id', 'full_name', 'phone', 'address', 'notes', 'static_ip', 'mac_lock', 'enabled'}
+        optional = {'manager_id', 'full_name', 'phone', 'address', 'notes', 'static_ip', 'enabled'}
         have = {c for c in cols if c not in optional or c in found or (c == 'full_name' and 'first' in found) or (c == 'manager_id' and 'manager' in found)}
         psycopg2.extras.execute_values(db, f"INSERT INTO customers ({', '.join(cols)}) VALUES %s ON CONFLICT (username) DO UPDATE SET "
                                        + ', '.join('password=coalesce(excluded.password, customers.password)' if c == 'password' else f'{c}=excluded.{c}' for c in cols if c != 'username' and c in have), [[c[k] for k in cols] for c in good])
-    print(f'Saved {len(good)} customers.')
+    a.say(f'Saved {len(good)} customers.')
     if blank := sum(c['password'] is None for c in good):
-        print(f'{blank} came without a password. You can see and manage them, but they cannot connect until a password is saved.')
+        a.say(f'{blank} came without a password. You can see and manage them, but they cannot connect until a password is saved.')
     if a.ask and len(good) <= 20:
         db.connection.commit()
-        print('\nTrying a login for each one, only inside this server:')
+        a.say('\nTrying a login for each one, only inside this server:')
         for c in good:
             if c['password']:
-                out = radclient('127.0.0.1:1812', 'auth', config('local', 'secret'), {'User-Name': c['username'] + '@sr', 'User-Password': c['password'], 'Calling-Station-Id': c['mac_lock'] or '00:00:00:00:00:00'})
+                out = radclient('127.0.0.1:1812', 'auth', config('local', 'secret'), {'User-Name': c['username'] + '@sr', 'User-Password': c['password'], 'Calling-Station-Id': '00:00:00:00:00:00'})
                 why = '' if 'Access-Accept' in out else (one(db, 'SELECT reason FROM auth_log WHERE username=%s ORDER BY id DESC LIMIT 1', (c['username'],)) or ['no answer'])[0]
-                print(f"  {c['username']}: " + (f'REFUSED, {why}' if why else 'OK'))
+                a.say(f"  {c['username']}: " + (f'REFUSED, {why}' if why else 'OK'))
+    return len(good)
 
 
 def online(db, a):
@@ -522,8 +531,13 @@ def apply_changes(db, a):
         return   # the last run is still busy
     try:
         renew_by_itself(db)
-        if one(db, "SELECT value FROM settings WHERE key = 'backup_wanted'")[0]:
-            db.execute("UPDATE settings SET value = '' WHERE key = 'backup_wanted'"); db.connection.commit(); backup(db, a)
+        wanted, ready = one(db, "SELECT value FROM settings WHERE key = 'backup_wanted'")[0], DOWNLOADS + '/backup.dump'
+        if os.path.exists(ready) and time.time() - os.path.getmtime(ready) > 3600:
+            os.remove(ready)   # a copy to download stays for an hour
+        if wanted:
+            db.execute("UPDATE settings SET value = '' WHERE key = 'backup_wanted'"); db.connection.commit(); saved = backup(db, a)
+            if wanted == 'download':
+                os.makedirs(DOWNLOADS, exist_ok=True); os.chmod(DOWNLOADS, 0o755); shutil.copyfile(saved, ready + '.new'); shutil.chown(ready + '.new', 'srpanel', 'srpanel'); os.replace(ready + '.new', ready)
     except Exception as e:   # a problem here must never stop the speeds from being updated
         db.connection.rollback(); print(f'NOTE: {e}', file=sys.stderr)
     db.execute("""SELECT o.id, o.username, coalesce(o.login, o.username) AS login, o.session_id, r.nasname, r.secret, r.coa_port, n.*,
@@ -580,6 +594,22 @@ def backup(db, a):
     for f in names:
         i = os.stat(f'{BACKUPS}/{f}'); db.execute('INSERT INTO backups VALUES (%s, %s, to_timestamp(%s)) ON CONFLICT DO NOTHING', (f, i.st_size, i.st_mtime))
     print(f'Saved {path}')
+    return path
+
+
+def restore(db, a):
+    """Puts back everything as it was in a backup. What is there now is saved first."""
+    if subprocess.run(['pg_restore', '-l', a.file], capture_output=True).returncode:
+        raise Stop('This file is not a backup, or it is damaged. Nothing was changed.')
+    if not a.yes and input('Everything since this backup will be lost. Type yes and press Enter: ').strip().lower() != 'yes':
+        raise Stop('Nothing was changed.')
+    backup(db, a); db.connection.commit()
+    env = {**os.environ, 'PGPASSWORD': config('db', 'admin_password')}; here = os.path.dirname(os.path.realpath(__file__))
+    for c in (['pg_restore', '--clean', '--if-exists', '--no-owner', '--single-transaction', '-d', 'superradius', a.file], ['psql', '-qX', '-v', 'ON_ERROR_STOP=1', '-1', '-f', here + '/schema.sql', 'superradius']):   # an older backup also gets what is new since then
+        r = subprocess.run([c[0], '-h', '127.0.0.1', '-U', 'superradius', *c[1:]], env=env, capture_output=True, text=True)
+        if r.returncode:
+            raise Stop('The backup could not be put back: ' + r.stderr.strip()[-400:])
+    print('Done. The backup is back in place.')
 
 
 def main():
@@ -607,6 +637,7 @@ def main():
     cmd('apply', apply_changes, 'give people online their new speed, or end what is over (runs by itself every minute)', O('--verbose', action='store_true'))
     cmd('maintain', maintain, 'tidy up (runs by itself)')
     cmd('backup', backup, 'save a backup now (also runs every night)')
+    cmd('restore', restore, 'put a backup back in place', O('file'), O('--yes', action='store_true', help='do not ask'))
     a = p.parse_args()
     try:
         con = psycopg2.connect(host='127.0.0.1', dbname='superradius', user='superradius', password=config('db', 'admin_password'), cursor_factory=psycopg2.extras.DictCursor)
