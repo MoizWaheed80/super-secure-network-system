@@ -566,12 +566,85 @@ CREATE OR REPLACE FUNCTION log_login(p_user text, p_mac text, p_nas text, p_ok b
 LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
   INSERT INTO auth_log (username, mac, nas, accepted, reason) VALUES (who(p_user), nullif(upper(p_mac), ''), p_nas, p_ok, p_reason); SELECT 1 $$;
 
+-- WhatsApp. One row with the settings. min_secs and max_secs: how long a number waits after each reminder, picked by chance. per_day: the most reminders one number sends in a day.
+-- testing: only the numbers in test_phones get messages, so everything can be tried before real customers are written to. manager_phone: users are told to call their own manager.
+-- paid_shown: shows the tick for managers who want the paid WhatsApp of Meta. That is for later: nothing is sent or charged by it.
+CREATE TABLE IF NOT EXISTS whatsapp (
+  one boolean PRIMARY KEY DEFAULT true CHECK (one), enabled boolean NOT NULL DEFAULT false, contact text, days int[] NOT NULL DEFAULT '{3}', on_renew boolean NOT NULL DEFAULT true, commands boolean NOT NULL DEFAULT true,
+  from_hour int NOT NULL DEFAULT 8 CHECK (from_hour BETWEEN 0 AND 23), to_hour int NOT NULL DEFAULT 24 CHECK (to_hour BETWEEN 1 AND 24), CHECK (from_hour < to_hour), min_secs int NOT NULL DEFAULT 30 CHECK (min_secs >= 0), max_secs int NOT NULL DEFAULT 1800, CHECK (min_secs <= max_secs), per_day int NOT NULL DEFAULT 400 CHECK (per_day > 0), logo boolean NOT NULL DEFAULT true, manager_phone boolean NOT NULL DEFAULT false, testing boolean NOT NULL DEFAULT true, test_phones text[] NOT NULL DEFAULT '{}', paid_shown boolean NOT NULL DEFAULT false, seen_at timestamptz, error text);
+INSERT INTO whatsapp DEFAULT VALUES ON CONFLICT DO NOTHING;
+-- The linked numbers. Each belongs to a manager, or to an admin for the main office. new: a code is wanted. code: the code is on screen. on: connected. off: connection lost, it comes back by itself. gone: it must be linked again.
+CREATE TABLE IF NOT EXISTS wa_numbers (id serial PRIMARY KEY, account_id int NOT NULL REFERENCES panel_users ON DELETE CASCADE, status text NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'code', 'on', 'off', 'gone')), by_phone text, qr text, letters text, phone text, name text, error text,
+  linked_at timestamptz, slow_at timestamptz NOT NULL DEFAULT now(), quick_at timestamptz NOT NULL DEFAULT now(), limit_until timestamptz, created_at timestamptz NOT NULL DEFAULT now());
+CREATE UNIQUE INDEX IF NOT EXISTS wa_numbers_phone ON wa_numbers (phone);
+-- The texts for customers.
+CREATE TABLE IF NOT EXISTS wa_texts (kind text PRIMARY KEY CHECK (kind IN ('soon', 'ended', 'renewed')), body text NOT NULL);
+INSERT INTO wa_texts (kind, body) VALUES
+  ('soon', '*Super Secure Network*
+
+السلام علیکم {name}،
+آپ کا انٹرنیٹ پیکج ({profile}) {date} کو ختم ہو رہا ہے۔ انٹرنیٹ چلتا رکھنے کے لیے اس سے پہلے ادائیگی کر کے اپنا پیکج ایکٹو کروا لیں۔
+
+یہ ایک خودکار میسج ہے۔ کال یا میسج کے لیے یہ نمبر استعمال کریں: {number}
+
+شکریہ، Super Secure Network'),
+  ('ended', '*Super Secure Network*
+
+السلام علیکم {name}،
+آپ کا انٹرنیٹ پیکج ({profile}) {date} کو ختم ہو گیا ہے۔ انٹرنیٹ دوبارہ چلانے کے لیے ادائیگی کر کے اپنا پیکج ایکٹو کروا لیں۔
+
+یہ ایک خودکار میسج ہے۔ کال یا میسج کے لیے یہ نمبر استعمال کریں: {number}
+
+شکریہ، Super Secure Network'),
+  ('renewed', '*Super Secure Network*
+
+السلام علیکم {name}،
+آپ کا انٹرنیٹ پیکج ({profile}) ایکٹو ہو گیا ہے۔ یہ {date} تک چلے گا۔
+
+یہ ایک خودکار میسج ہے۔ کال یا میسج کے لیے یہ نمبر استعمال کریں: {number}
+
+شکریہ، Super Secure Network') ON CONFLICT DO NOTHING;
+-- Messages that go out. The key stops the same reminder from going twice.
+CREATE TABLE IF NOT EXISTS wa_out (id bigserial PRIMARY KEY, key text NOT NULL UNIQUE, at timestamptz NOT NULL DEFAULT now(), customer_id int REFERENCES customers ON DELETE CASCADE, phone text NOT NULL, kind text NOT NULL CHECK (kind IN ('soon', 'ended', 'renewed', 'answer')),
+  words jsonb NOT NULL DEFAULT '{}', status text NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'sending', 'sent', 'delivered', 'read', 'failed')), next_try timestamptz NOT NULL DEFAULT now(), number_id int REFERENCES wa_numbers ON DELETE SET NULL, wa_id text, error text, who text);
+CREATE INDEX IF NOT EXISTS wa_out_waiting ON wa_out (next_try) WHERE status = 'waiting'; CREATE INDEX IF NOT EXISTS wa_out_wa ON wa_out (wa_id); CREATE INDEX IF NOT EXISTS wa_out_customer ON wa_out (customer_id);
+-- Commands that came in, and STOP or START from customers. Every other message is private and is not saved.
+CREATE TABLE IF NOT EXISTS wa_in (id text PRIMARY KEY, at timestamptz NOT NULL, phone text NOT NULL, body text NOT NULL, who text, customer_id int REFERENCES customers ON DELETE CASCADE, answer text, saved_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS wa_in_at ON wa_in (at);
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS wa_off boolean NOT NULL DEFAULT false;   -- they asked for no messages
+ALTER TABLE panel_users ADD COLUMN IF NOT EXISTS wa_paid boolean NOT NULL DEFAULT false;   -- this manager wants the paid WhatsApp, for later
+ALTER TABLE panel_users ADD COLUMN IF NOT EXISTS whatsapp text UNIQUE;   -- the number this person sends commands from
+-- 0300 1234567, +92 300 1234567 and 3001234567 all become 923001234567. NULL when it is not a mobile number. Two numbers in one box: the first counts.
+CREATE OR REPLACE FUNCTION wa_number(p text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN d ~ '^923[0-9]{9}$' THEN d WHEN d ~ '^00923[0-9]{9}$' THEN substr(d, 3) WHEN d ~ '^9203[0-9]{9}$' THEN '92' || substr(d, 4) WHEN d ~ '^03[0-9]{9}$' THEN '92' || substr(d, 2) WHEN d ~ '^3[0-9]{9}$' THEN '92' || d WHEN t LIKE '+%' AND d !~ '^92' AND d ~ '^[1-9][0-9]{7,14}$' THEN d END
+  FROM (SELECT btrim(split_part(translate(p, ',;/|' || chr(10), '/////'), '/', 1)) AS t) x CROSS JOIN LATERAL (SELECT regexp_replace(t, '[^0-9]', '', 'g') AS d) y $$;
+-- Only customers of our own server get messages. For the others the end date here can be old, because the other system still renews them.
+CREATE OR REPLACE FUNCTION wa_ours(c customers) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT c.deleted_at IS NULL AND (setting('moving') <> '1' OR c.moved_at IS NOT NULL OR EXISTS (SELECT 1 FROM sessions s WHERE s.username = c.username)) $$;
+-- Which numbers write to the customers of a manager: that manager's own, or else those of the nearest one above, or else the main office's.
+CREATE OR REPLACE FUNCTION wa_numbers_for(p_manager int) RETURNS int[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  WITH RECURSIVE up AS (SELECT id, parent_id, 0 AS d FROM panel_users WHERE id = p_manager UNION ALL SELECT u.id, u.parent_id, up.d + 1 FROM panel_users u JOIN up ON u.id = up.parent_id WHERE up.d < 50),
+    n AS (SELECT w.id, coalesce(up.d, 99) AS d FROM wa_numbers w JOIN panel_users u ON u.id = w.account_id LEFT JOIN up ON up.id = u.id WHERE w.status IN ('on', 'off') AND (up.id IS NOT NULL OR u.role = 'admin'))
+  SELECT coalesce(array_agg(id ORDER BY id), '{}') FROM n WHERE d = (SELECT min(d) FROM n) $$;
+-- The number that users can call: the one in the settings. With manager_phone on, first the phone of their manager, or of the nearest manager above who has one.
+CREATE OR REPLACE FUNCTION wa_contact(p_manager int) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  WITH RECURSIVE up AS (SELECT id, parent_id, phone, role, 0 AS d FROM panel_users WHERE id = p_manager UNION ALL SELECT u.id, u.parent_id, u.phone, u.role, up.d + 1 FROM panel_users u JOIN up ON u.id = up.parent_id WHERE up.d < 50)
+  SELECT coalesce((SELECT btrim(phone) FROM up WHERE btrim(phone) <> '' AND (SELECT manager_phone FROM whatsapp) ORDER BY d LIMIT 1), (SELECT btrim(contact) FROM whatsapp), '') $$;
+-- Puts one message in the queue. Says no (NULL) when WhatsApp is off, the number is missing, or this message was already made.
+CREATE OR REPLACE FUNCTION wa_queue(p_customer int, p_kind text, p_key text, p_who text) RETURNS bigint LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
+  INSERT INTO wa_out (key, customer_id, phone, kind, words, who)
+  SELECT p_key, c.id, wa_number(c.phone), p_kind, jsonb_build_object('name', coalesce(nullif(btrim(c.full_name), ''), c.username), 'username', c.username, 'profile', p.name, 'date', coalesce(to_char(c.expires_at, 'FMDD FMMonth YYYY'), 'no end date')), p_who
+  FROM customers c JOIN profiles p ON p.id = c.profile_id CROSS JOIN whatsapp w
+  WHERE c.id = p_customer AND w.enabled AND NOT c.wa_off AND wa_number(c.phone) IS NOT NULL AND CASE WHEN w.testing THEN c.deleted_at IS NULL AND wa_number(c.phone) = ANY(w.test_phones) ELSE wa_ours(c) END AND (p_kind <> 'renewed' OR w.on_renew AND c.enabled)
+  ON CONFLICT (key) DO NOTHING RETURNING id $$;
+
 -- Run every few minutes.
 CREATE OR REPLACE FUNCTION maintain() RETURNS void LANGUAGE sql AS $$
   UPDATE sessions SET stopped_at = updated_at, cause = 'Lost' WHERE stopped_at IS NULL
     AND updated_at <= now() - make_interval(secs => 3 * setting('interim_seconds')::int + 60);
   DELETE FROM auth_log WHERE at < now() - interval '30 days';
   DELETE FROM speed_samples WHERE at < now() - interval '2 days';
+  DELETE FROM wa_in WHERE at < now() - interval '180 days'; DELETE FROM wa_out WHERE at < now() - interval '180 days';
   DELETE FROM panel_tries WHERE at < now() - interval '1 day';
   DELETE FROM panel_sessions WHERE seen_at < now() - interval '1 day' $$;
 
@@ -601,4 +674,8 @@ GRANT EXECUTE ON FUNCTION may_sell, period_bill, tuned, tuned_burst TO srpanel;
 GRANT SELECT, INSERT, UPDATE ON shares, accounts TO srpanel;
 GRANT DELETE ON accounts TO srpanel;
 GRANT SELECT ON speed_samples TO srpanel;
+GRANT SELECT, UPDATE ON whatsapp, wa_texts TO srpanel;
+GRANT SELECT, INSERT, UPDATE ON wa_out, wa_in TO srpanel;
+GRANT SELECT, INSERT, UPDATE, DELETE ON wa_numbers TO srpanel;
+GRANT EXECUTE ON FUNCTION wa_number, wa_ours, wa_numbers_for, wa_contact, wa_queue TO srpanel;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO srpanel;

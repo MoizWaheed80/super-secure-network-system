@@ -1,6 +1,6 @@
 # Super Radius server
 
-**This public copy is not complete, on purpose.** It shows our work and is not meant to be installed. The money rules (`lib/billing.py`) are left out, so the panel does not start.
+**This public copy is not complete, on purpose.** It shows our work and is not meant to be installed. The money rules (`lib/billing.py`) are left out, so the panel does not start. The WhatsApp part has only its screens, its tables and two pieces of code (`lib/whatsapp.py`), so it cannot send or read messages.
 
 Answers a MikroTik router's PPPoE logins (RADIUS), saves usage, and disconnects customers. FreeRADIUS 3.2 and PostgreSQL on Ubuntu 24.04.
 
@@ -33,5 +33,5 @@ Answers a MikroTik router's PPPoE logins (RADIUS), saves usage, and disconnects 
 - Speed: `speed_percent` on a profile (Speed control) and the "times" of a speed rule are used on top of the saved speed by `tuned`. The live graph is made from the reports of the router (`speed_samples`, 2 days), so it is a few minutes behind.
 - Backups can be downloaded in the app. Put one back with `sudo superradius restore FILE`.
 - `web/js/more.js`: invoices as PDF or picture, unpaid bills, payments to check, bank accounts, money back, speed control, live graph, import and export, backups. `tests/demand_check.py` checks all of version 7.
-- Not included yet: messages to customers, use alerts, extras that are sold on top of a profile, online payments, and a website for customers (the tick "Show on the customer website" is only saved). The Cisco options were never tried on a Cisco router.
+- Not included yet: use alerts, extras that are sold on top of a profile, online payments, and a website for customers (the tick "Show on the customer website" is only saved). The Cisco options were never tried on a Cisco router.
 - Never install this on the Daddy SAS server. The installer stops if the machine already runs a web, database or RADIUS service.

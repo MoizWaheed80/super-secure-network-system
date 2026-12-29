@@ -52,7 +52,7 @@ a.post('refund', id=[r for r in a.get('renewals') if r['username'] == 'd1'][0]['
 renew(ca, x1); fr.post('transfer', id=d, kind='back', amount=500); a.post('refund', id=[r for r in a.get('renewals') if r['username'] == 'd1'][0]['id']); check('a part that was already spent is added to what they owe', bal(d) == (0, 500) and bal(c)[0] == 10000 and book(), bal(d))
 a.post('money', id=d, kind='deposit', amount=2500); st, _ = renew(de, x1); check('the dealer renews: pays 2500, and the manager above gets 500 of it', st == 200 and bal(d)[0] == 0 and bal(f)[0] == b0 + 1000 and book(), (bal(d), bal(f)))
 rows_ = {r['manager']: r for r in a.get('earnings?days=1')}; check('earnings: sold is what everyone together got', all(abs(r['sold'] - r['office'] - r['kept']) < 0.01 for r in rows_.values()) and rows_['deal']['kept'] == 500 and rows_['deal']['mine'] == 2000, rows_)
-h = a.get('home'); check('Home: profit and the server', h['profit']['d1'] == h['profit']['d30'] > 0 and h['server']['disk_total'] > 0 and h['version'] == '7' and 'server' not in fr.get('home') and fr.get('home')['profit']['d1'] > 0 and ca.get('home')['sold']['d1'] == 0, h)
+h = a.get('home'); check('Home: profit and the server', h['profit']['d1'] == h['profit']['d30'] > 0 and h['server']['disk_total'] > 0 and h['version'] == '8' and 'server' not in fr.get('home') and fr.get('home')['profit']['d1'] > 0 and ca.get('home')['sold']['d1'] == 0, h)
 
 # --- balance between people ---
 fc, fca = login('frantill', 'Cashier', f); b1 = bal(f)[0]; check('a manager sends balance to their cashier, and takes some back', fr.post('transfer', id=fc, kind='send', amount=4000)[0] == 200 and fr.post('transfer', id=fc, kind='back', amount=1000)[0] == 200 and bal(fc)[0] == 3000 and bal(f)[0] == b1 - 3000 and book())

@@ -24,7 +24,7 @@
     main.replaceChildren(p, node(h`<p class="end-line">${S.db.settings.general.gnrl_footer_text || ''}</p>`)); view.scrollTop = keepScroll ? y : 0;
     document.title = `${head?.querySelector('h1')?.textContent || ''} | ${g.BRAND}`; mark();
   }
-  const owner = () => { const base = current.split('--')[0], alias = base === 'invoice' ? 'invoices' : /^subscribers-(active|expired|offline|today|tomorrow|soon|disabled|ended-online)$/.test(base) ? 'subscribers' : base; return alias; };
+  const owner = () => { const base = current.split('--')[0], alias = base === 'invoice' ? 'invoices' : /^subscribers-(active|expired|offline|today|tomorrow|soon|5days|1day|disabled|ended-online)$/.test(base) ? 'subscribers' : base; return alias; };
   function mark() { const o = owner(); document.querySelectorAll('#side a[data-r],#dock a[data-r]').forEach((a) => (a.dataset.r.split('--')[0] === o ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'))); side.querySelectorAll('[data-g]').forEach((b) => { const here = !!b.nextElementSibling.querySelector('[aria-current]'); b.classList.toggle('here', here); if (!mini()) { b.setAttribute('aria-expanded', String(here)); b.nextElementSibling.hidden = !here; } }); }
   const SECTIONS = g.SECTIONS, ORDER = g.MENU.map((_, i) => i), open = (r) => { const n = g.NEED[r.split('--')[0]] ?? g.NEED[r]; return !n || (n === 'admin' ? S.isAdmin() : S.can(n)); };
   const menu = () => g.MENU.map(([k, ic, to]) => [k, ic, Array.isArray(to) ? to.filter(([r]) => open(r)) : open(to) ? to : null]);

@@ -292,3 +292,38 @@ The files of version 1 were not kept.
 | `web/js/store.js` | changed | 1 | 1 |
 
 </details>
+
+## Version 8: WhatsApp reminders and renewing by message (29 December 2026, 23:14)
+
+**What changed**
+- Home shows the users whose profile ends in 5, 3 or 1 days, or has ended.
+- WhatsApp reminders before a profile ends, and a message in Urdu when it is active again.
+- Staff can renew a user by message, for example "amir active 3" for three months.
+- Each manager can link their own number. There is a daily limit for each number, a page to change the texts, and a test mode that is on from the start.
+
+**Problems**
+- It was first built for WhatsApp's official way. We changed it to linked numbers, which work like WhatsApp Web. WhatsApp does not allow this kind of use and can block a number, so only spare numbers should be linked.
+- Our tests found a missing part in the code and a mistake with quote marks. Both are fixed.
+
+**Result:** all checks passed with a pretend WhatsApp, on computer and phone. The update from version 7 kept all 1,505 test users. Not tested yet: the real WhatsApp, and the update on the real PC.
+
+**About the files here:** the public copy is not complete, on purpose. The code with the money rules is left out, so the panel does not start. Of WhatsApp it has the screens and two pieces of code, but not the part that links numbers, sends reminders and renews by message.
+
+<details><summary>Every file that changed in this version (12)</summary>
+
+| File | What | Lines added | Lines removed |
+|---|---|---|---|
+| `README.md` | changed | 2 | 2 |
+| `install.sh` | changed | 3 | 1 |
+| `lib/panel.py` | changed | 166 | 8 |
+| `lib/whatsapp.py` | new | 44 | 0 |
+| `schema.sql` | changed | 77 | 0 |
+| `tests/demand_check.py` | changed | 1 | 1 |
+| `web/css/live.css` | changed | 5 | 0 |
+| `web/index.html` | changed | 1 | 0 |
+| `web/js/app.js` | changed | 1 | 1 |
+| `web/js/pages.js` | changed | 40 | 14 |
+| `web/js/whatsapp.js` | new | 65 | 0 |
+| `web/wa-logo.jpg` | new | picture or font |  |
+
+</details>

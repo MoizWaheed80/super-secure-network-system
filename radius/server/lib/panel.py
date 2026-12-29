@@ -11,7 +11,7 @@ CONFIG = configparser.ConfigParser(interpolation=None)
 WEB = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'web')
 IDLE, LONGEST, COOKIE = '8 hours', '7 days', 'sr_session'
 GET, POST = {}, {}
-VERSION, DOWNLOADS = '7', '/var/lib/superradius'
+VERSION, DOWNLOADS = '8', '/var/lib/superradius'
 LARGE = {'import-users': 8_000_000}   # what may be sent, in bytes. Everything else: 200,000
 hashing = threading.BoundedSemaphore(2)   # password checks are heavy on purpose, so only two run at once
 NO_USER = hash_password(secrets.token_hex(8))
@@ -143,14 +143,14 @@ def data(db, me, q):
         return {**out, 'users': [], 'online': [], 'profiles': [], 'team': [], 'nas': [], 'settings': {}, 'hours': [], 'roles': [], 'sites': [], 'pools': [], 'prices': [], 'accounts': []}
     see = 'users.view' in can
     out['users'] = rows(db, f'''SELECT c.id, c.username, c.full_name, c.phone, c.address, c.notes, c.profile_id, c.manager_id, c.enabled, c.expires_at AS expiration, host(c.static_ip) AS static_ip,
-        c.max_sessions, coalesce(b.unpaid, 0) AS unpaid, b.promise, c.created_at, c.created_by, c.email, c.city, c.national_id, c.company, c.contract_id, c.site_id, c.auto_renew, c.moved_at IS NOT NULL AS moved, c.used_down, c.used_up, c.used_secs, c.extra_bytes, c.trial, c.points, coalesce(u.down_bytes, 0) AS today_dl, coalesce(u.up_bytes, 0) AS today_ul, coalesce(u.seconds, 0) AS today_secs, n.mode, n.allowed, n.rate
+        c.max_sessions, coalesce(b.unpaid, 0) AS unpaid, b.promise, c.created_at, c.created_by, c.wa_off, wa_number(c.phone) AS wa, c.email, c.city, c.national_id, c.company, c.contract_id, c.site_id, c.auto_renew, c.moved_at IS NOT NULL AS moved, c.used_down, c.used_up, c.used_secs, c.extra_bytes, c.trial, c.points, coalesce(u.down_bytes, 0) AS today_dl, coalesce(u.up_bytes, 0) AS today_ul, coalesce(u.seconds, 0) AS today_secs, n.mode, n.allowed, n.rate
         FROM customers c LEFT JOIN usage_daily u ON u.username = c.username AND u.day = current_date LEFT JOIN (SELECT customer_id, sum(total) AS unpaid, min(promise) AS promise FROM invoices WHERE paid_at IS NULL AND cancelled_at IS NULL GROUP BY 1) b ON b.customer_id = c.id CROSS JOIN LATERAL plan_now(c.username) n WHERE c.deleted_at IS NULL AND {OWN} ORDER BY c.id''', t) if see else []
     out['online'] = rows(db, LIVE, t) if see else []
     out['profiles'] = rows(db, 'SELECT p.*, (SELECT count(*) FROM profile_rules r WHERE r.profile_id = p.id) AS rules FROM profiles p ORDER BY p.id') if 'profiles.view' in can else rows(db, 'SELECT id, name, enabled, kind FROM profiles ORDER BY id')
     if me['role'] != 'admin':   # their own prices, and no profiles that they may not sell. Those of their users keep a name.
         t.update(me=me['id'], boss=boss(me)); mine = {r['id']: r for r in rows(db, f'SELECT p.id, may_sell(%(me)s, p.id) AS sell, (list_price(%(boss)s, p.id)).*, EXISTS (SELECT 1 FROM customers c WHERE c.profile_id = p.id AND c.deleted_at IS NULL AND {OWN}) AS used FROM profiles p', t)}
         out['profiles'] = [{**{k: v for k, v in x.items() if k != 'allowed_managers'}, 'hidden': not mine[x['id']]['sell'], **({'price': mine[x['id']]['user_price'], 'cost': mine[x['id']]['price'] if boss(me) and 'managers.view' in can else None} if 'price' in x else {})} for x in out['profiles'] if mine[x['id']]['sell'] or mine[x['id']]['used'] and see or 'profiles.edit' in can]
-    out['team'] = rows(db, 'SELECT u.profile_ids, u.id, u.username, u.role, u.role_id, r.name AS role_name, u.perms, u.enabled, u.parent_id, u.full_name, u.phone, u.email, u.address, u.company, u.site_id, u.points, u.created_by, u.notes, u.discount_rate, u.debt_limit, u.max_users, u.balance, u.debt, u.must_change, u.last_login, u.created_at FROM panel_users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.deleted_at IS NULL AND (%(team)s::int[] IS NULL OR u.id = ANY(%(team)s::int[])) ORDER BY u.id', t)
+    out['team'] = rows(db, 'SELECT u.profile_ids, u.id, u.username, u.role, u.role_id, r.name AS role_name, u.perms, u.enabled, u.parent_id, u.full_name, u.phone, u.whatsapp, u.wa_paid, u.email, u.address, u.company, u.site_id, u.points, u.created_by, u.notes, u.discount_rate, u.debt_limit, u.max_users, u.balance, u.debt, u.must_change, u.last_login, u.created_at FROM panel_users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.deleted_at IS NULL AND (%(team)s::int[] IS NULL OR u.id = ANY(%(team)s::int[])) ORDER BY u.id', t)
     if 'managers.view' not in can:   # only names, to show whose customer someone is
         out['team'] = [{k: m[k] for k in ('id', 'username', 'role', 'parent_id')} for m in out['team']]
     out['accounts'] = rows(db, 'SELECT id, name, holder, number, enabled FROM accounts ORDER BY name') if can & {'users.renew', 'bills.view', 'settings.edit'} else []
@@ -160,6 +160,7 @@ def data(db, me, q):
     out['prices'] = rows(db, f'SELECT x.manager_id, x.profile_id, l.user_price FROM (SELECT DISTINCT c.manager_id, c.profile_id FROM customers c WHERE c.deleted_at IS NULL AND {OWN}) x CROSS JOIN LATERAL list_price(x.manager_id, x.profile_id) l', t) if see and 'profiles.view' in can else []
     out['nas'] = rows(db, 'SELECT n.id, n.nasname, n.shortname, n.coa_port, (SELECT max(updated_at) FROM sessions WHERE nas = n.nasname::inet) AS last_report FROM nas n ORDER BY n.id')
     out['settings'] = {r['key']: r['value'] for r in rows(db, 'SELECT key, value FROM settings')} if 'settings.edit' in can else {}
+    out['whatsapp'] = {**rows(db, "SELECT enabled AND EXISTS (SELECT 1 FROM wa_numbers WHERE status IN ('on', 'off')) AS enabled, paid_shown FROM whatsapp")[0], 'contacts': {str(r['m']): r['contact'] for r in rows(db, 'SELECT coalesce(x.m, 0) AS m, wa_contact(x.m) AS contact FROM (SELECT DISTINCT manager_id AS m FROM customers WHERE deleted_at IS NULL) x')}, 'texts': {r['kind']: r['body'] for r in rows(db, 'SELECT kind, body FROM wa_texts')}}
     out['moving'] = bool(rows(db, "SELECT 1 FROM settings WHERE key = 'moving' AND value = '1'"))
     out['roles'] = rows(db, 'SELECT id, name, kind, perms FROM roles ORDER BY id') if 'managers.edit' in can else []
     out['groups'] = [[g, items] for g, items in PERMS.items()] if 'managers.edit' in can else []
@@ -316,10 +317,10 @@ def save_user(db, me, b):
     if not me['can'] & ({'users.edit', 'users.plan', 'users.network', 'users.onoff', 'users.password', 'users.date', 'users.move'} if b.get('id') else {'users.add'}):
         raise Bad('Your account may not change users. Ask the main admin.', 403)
     v = dict(full_name=text(b, 'full_name'), phone=text(b, 'phone', 40), address=text(b, 'address', 300), notes=text(b, 'notes', 2000), email=text(b, 'email'), city=text(b, 'city', 100), national_id=text(b, 'national_id', 40), company=text(b, 'company'), contract_id=text(b, 'contract_id', 100),
-             site_id=office(db, b), auto_renew=b.get('auto_renew') is True, profile_id=number(b, 'profile_id', 'Profile', 1, 2**31 - 1), max_sessions=number({'max_sessions': 1, **b}, 'max_sessions', 'Devices at the same time', 1, 50), enabled=b.get('enabled') is True)
+             site_id=office(db, b), auto_renew=b.get('auto_renew') is True, wa_off=b.get('wa_off') is True, profile_id=number(b, 'profile_id', 'Profile', 1, 2**31 - 1), max_sessions=number({'max_sessions': 1, **b}, 'max_sessions', 'Devices at the same time', 1, 50), enabled=b.get('enabled') is True)
     can, mine = me['can'], boss(me)
     if b.get('id'):   # boxes that are not on the form keep what was saved
-        for k in ('email', 'city', 'national_id', 'company', 'contract_id', 'site_id', 'auto_renew', 'max_sessions'):
+        for k in ('email', 'city', 'national_id', 'company', 'contract_id', 'site_id', 'auto_renew', 'max_sessions', 'wa_off'):
             if k not in b:
                 del v[k]
     try:
@@ -350,7 +351,7 @@ def save_user(db, me, b):
     if b.get('id'):
         old = names_of(db, me, [number(b, 'id', 'User', 1, 2**31 - 1)])[0]
         # Each part of the form belongs to its own tick. A part this person may not change stays as it is.
-        for tick, keys in {'users.plan': ('profile_id',), 'users.network': ('max_sessions', 'static_ip'), 'users.onoff': ('enabled',), 'users.renew': ('auto_renew',), 'users.edit': ('full_name', 'phone', 'address', 'notes', 'email', 'city', 'national_id', 'company', 'contract_id', 'site_id')}.items():
+        for tick, keys in {'users.plan': ('profile_id',), 'users.network': ('max_sessions', 'static_ip'), 'users.onoff': ('enabled',), 'users.renew': ('auto_renew',), 'users.edit': ('full_name', 'phone', 'address', 'notes', 'email', 'city', 'national_id', 'company', 'contract_id', 'site_id', 'wa_off')}.items():
             if tick not in can:
                 for k in keys:
                     v.pop(k, None)
@@ -655,6 +656,12 @@ def save_account(db, me, b):
         old = [account_of(db, me, n)]
     old = old and old[0]
     v = {'address': text(b, 'address', 300), 'company': text(b, 'company'), 'full_name': text(b, 'full_name'), 'phone': text(b, 'phone', 40), 'notes': text(b, 'notes', 1000), 'enabled': b.get('enabled') is True, 'must_change': b.get('must_change') is True}
+    if 'whatsapp' in b:
+        v['whatsapp'] = text(b, 'whatsapp', 40) and rows(db, 'SELECT wa_number(%s) AS n', (b['whatsapp'],))[0]['n']
+        if text(b, 'whatsapp', 40) and not v['whatsapp']:
+            raise Bad('The WhatsApp number is not right. Write it like 0300 1234567.')
+    if admin and 'wa_paid' in b:
+        v['wa_paid'] = b['wa_paid'] is True
     if admin and 'site_id' in b:
         v['site_id'] = office(db, b)
     v['email'] = (text(b, 'email', 200) or '').lower() or None
@@ -1118,7 +1125,8 @@ def delete_account(db, me, b):
     db.execute('UPDATE profiles SET allowed_managers = array_remove(allowed_managers, %s) WHERE %s = ANY(allowed_managers)', (u['id'], u['id']))
     db.execute('DELETE FROM manager_prices WHERE manager_id = %s', (u['id'],)); db.execute('DELETE FROM panel_sessions WHERE user_id = %s', (u['id'],))
     if rows(db, 'SELECT 1 FROM journal WHERE manager_id = %(i)s UNION ALL SELECT 1 FROM invoices WHERE manager_id = %(i)s UNION ALL SELECT 1 FROM activations WHERE manager_id = %(i)s OR payer_id = %(i)s UNION ALL SELECT 1 FROM shares WHERE manager_id = %(i)s LIMIT 1', {'i': u['id']}):
-        db.execute("UPDATE panel_users SET deleted_at = now(), enabled = false, email = NULL, username = username || ' (deleted ' || id || ')' WHERE id = %s", (u['id'],))
+        db.execute('DELETE FROM wa_numbers WHERE account_id = %s', (u['id'],))
+        db.execute("UPDATE panel_users SET deleted_at = now(), enabled = false, email = NULL, whatsapp = NULL, username = username || ' (deleted ' || id || ')' WHERE id = %s", (u['id'],))
     else:
         db.execute('DELETE FROM panel_users WHERE id = %s', (u['id'],))
     note(db, me, 'Account deleted', u['username']); return {'moved': len(people)}
@@ -1451,6 +1459,156 @@ def own_password(db, me, b):
     note(db, me, 'Panel password changed', me['username']); return {}
 
 
+# ---- WhatsApp. This part only reads and writes the database. lib/whatsapp.py does the talking. ----
+
+@route(GET, 'whatsapp', 'settings.edit')
+def whatsapp(db, me, q):
+    """The settings and the texts."""
+    admin_only(me)
+    w = rows(db, "SELECT enabled, contact, days, on_renew, commands, from_hour, to_hour, min_secs, max_secs, per_day, logo, paid_shown, manager_phone, testing, array_to_string(test_phones, ', ') AS test_phones FROM whatsapp")[0]
+    n = rows(db, "SELECT count(*) AS users, count(*) FILTER (WHERE wa_number(phone) IS NULL) AS no_number, count(*) FILTER (WHERE wa_off) AS off, count(*) FILTER (WHERE NOT wa_ours(c)) AS other FROM customers c WHERE deleted_at IS NULL")[0]
+    return {**w, **n, 'texts': rows(db, "SELECT kind, body FROM wa_texts ORDER BY array_position(ARRAY['soon', 'ended', 'renewed'], kind)"),
+            'staff': rows(db, 'SELECT id, username, whatsapp FROM panel_users WHERE whatsapp IS NOT NULL AND deleted_at IS NULL AND enabled ORDER BY username')}
+
+
+@route(POST, 'whatsapp', 'settings.edit')
+def save_whatsapp(db, me, b):
+    admin_only(me); rows(db, 'SELECT 1 FROM whatsapp FOR UPDATE')
+    v = dict(contact=text(b, 'contact', 60), days=b.get('days'), on_renew=b.get('on_renew') is True, commands=b.get('commands') is True, enabled=b.get('enabled') is True, from_hour=number(b, 'from_hour', 'From', 0, 23), to_hour=number(b, 'to_hour', 'Until', 1, 24), min_secs=number(b, 'min_secs', 'Shortest wait', 10, 3600), max_secs=number(b, 'max_secs', 'Longest wait', 10, 7200), per_day=number(b, 'per_day', 'Most reminders a day', 1, 1000), logo=b.get('logo') is True, paid_shown=b.get('paid_shown') is True, manager_phone=b.get('manager_phone') is True, testing=b.get('testing') is True, test_phones=[])
+    for x in re.split(r'[,;\n]+', text(b, 'test_phones', 1000) or ''):
+        n = x.strip() and rows(db, 'SELECT wa_number(%s) AS n', (x,))[0]['n']
+        if x.strip() and not n:
+            raise Bad(f'{x.strip()} is not a right mobile number. Write it like 0300 1234567.')
+        v['test_phones'] += [n] if n else []
+    if not isinstance(v['days'], list) or not all(type(d) is int and d in (0, 1, 3, 5) for d in v['days']):
+        raise Bad('Choose when to send reminders.')
+    if v['from_hour'] >= v['to_hour']:
+        raise Bad('The last hour must be later than the first hour.')
+    if v['min_secs'] >= v['max_secs']:
+        raise Bad('The longest wait must be longer than the shortest wait.')
+    most = (v['to_hour'] - v['from_hour']) * 3600 // (v['min_secs'] + 10)
+    if v['per_day'] > most:
+        raise Bad(f'In these hours one number can send at most {most} reminders. Choose fewer reminders, more hours or a shorter wait.')
+    db.execute('UPDATE whatsapp SET ' + ', '.join(f'{k} = %s' for k in v), list(v.values()))
+    db.execute('UPDATE wa_numbers SET slow_at = least(slow_at, now() + make_interval(secs => %s))', (v['max_secs'],))   # a shorter wait counts at once
+    note(db, me, 'WhatsApp settings saved', 'on' if v['enabled'] else 'off'); return {}
+
+
+WA_WORDS = {'name': 'the name', 'username': 'the username', 'profile': 'the profile', 'date': 'the end date', 'number': 'the number they can call'}
+
+
+@route(POST, 'whatsapp-text', 'settings.edit')
+def save_wa_text(db, me, b):
+    admin_only(me); body = text(b, 'body', 900, 'Text')
+    if b.get('kind') not in ('soon', 'ended', 'renewed'):
+        raise Bad('Choose which text to change.')
+    if set(re.findall(r'\{(.*?)\}', body)) - set(WA_WORDS) or body.count('{') != body.count('}') or '{{' in body:
+        raise Bad('In { } you can use only these words: ' + ', '.join(WA_WORDS) + '.')
+    db.execute('UPDATE wa_texts SET body = %s WHERE kind = %s', (body, b['kind'])); note(db, me, 'WhatsApp text changed', b['kind']); return {}
+
+
+@route(POST, 'wa-test', 'settings.edit')
+def wa_test(db, me, b):
+    """Sends one of the texts, with a made-up user in it, to any number. It goes out at once."""
+    from whatsapp import fill   # here, because whatsapp.py itself uses this file
+    admin_only(me); phone = rows(db, 'SELECT wa_number(%s) AS n', (text(b, 'phone', 40, 'Phone number'),))[0]['n']
+    if not phone:
+        raise Bad('This is not a right mobile number. Write it like 0300 1234567.')
+    n = rows(db, "SELECT id, phone FROM wa_numbers WHERE id = %s AND status = 'on'", (number(b, 'number', 'Linked number', 1, 2**31 - 1),)); t = rows(db, 'SELECT body FROM wa_texts WHERE kind = %s', (str(b.get('kind')),))
+    if not n:
+        raise Bad('This number is not connected now. Look under Numbers.')
+    if not t:
+        raise Bad('Choose which text to send.')
+    w = rows(db, "SELECT coalesce(contact, '') AS number, to_char(now() + interval '3 days', 'FMDD FMMonth YYYY') AS date FROM whatsapp")[0]
+    db.execute("INSERT INTO wa_out (key, phone, kind, words, who, number_id) VALUES ('t-' || gen_random_uuid(), %s, 'answer', %s, %s, %s) RETURNING id", (phone, json.dumps({'text': fill(t[0]['body'], {**w, 'name': 'Amir', 'username': 'amir', 'profile': '10 Mbps'}), 'logo': True}), me['username'], n[0]['id'])); return {'id': db.fetchone()['id']}
+
+
+@route(GET, 'wa-test', 'settings.edit')
+def wa_test_state(db, me, q):
+    """What became of a test message."""
+    admin_only(me); return (rows(db, "SELECT CASE status WHEN 'sending' THEN 'waiting' ELSE status END AS status, error FROM wa_out WHERE id = %s", (int(q['id']),)) or [{'status': 'failed', 'error': 'This message is gone.'}])[0]
+
+
+def may_link(me):
+    """Linking a number gives our server the keys to it, so only managers do that, each for their own number, and an admin for everyone."""
+    return not me['seen_by'] and me['role'] in ('admin', 'manager')
+
+
+@route(GET, 'wa-numbers', 'users.renew')
+def wa_numbers(db, me, q):
+    """The linked numbers. A code is shown only to the people who may link that number."""
+    t = team(db, me); link = may_link(me)
+    found = rows(db, """SELECT n.id, n.account_id, u.username AS owner, u.role = 'admin' AS main, n.status, n.phone, n.name, n.error, n.qr, n.letters, n.by_phone, n.linked_at, CASE WHEN n.limit_until > now() THEN n.limit_until END AS limit_until,
+          (SELECT count(*) FROM wa_out o WHERE o.number_id = n.id AND o.status IN ('sent', 'delivered', 'read') AND o.kind <> 'answer' AND o.at::date = current_date) AS today
+        FROM wa_numbers n JOIN panel_users u ON u.id = n.account_id WHERE %(t)s::int[] IS NULL OR n.account_id = ANY(%(t)s::int[]) ORDER BY n.id""", {'t': t})
+    for n in found:
+        n['mine'] = link and (me['role'] == 'admin' or n['account_id'] == me['id'])
+        if not n['mine']:
+            n['qr'] = n['letters'] = n['by_phone'] = None
+    w = rows(db, "SELECT enabled, error, seen_at IS NOT NULL AND seen_at > now() - interval '3 minutes' AS running, testing, (SELECT count(*) FROM wa_out o LEFT JOIN customers c ON c.id = o.customer_id WHERE o.status = 'waiting' AND o.kind <> 'answer' AND (%(t)s::int[] IS NULL OR c.manager_id = ANY(%(t)s::int[]))) AS waiting FROM whatsapp", {'t': t})[0]
+    return {**w, 'numbers': found, 'can_link': link, 'owners': rows(db, "SELECT id, username FROM panel_users WHERE deleted_at IS NULL AND enabled AND role = 'manager' ORDER BY username") if link and me['role'] == 'admin' else []}
+
+
+@route(POST, 'wa-number', 'users.renew')
+def wa_number(db, me, b):
+    """Adds a number, asks for a new code, or removes it. The number itself is not known before its phone has scanned the code."""
+    if not may_link(me):
+        raise Bad('Only a manager or an admin can do this.', 403)
+    phone = None
+    if b.get('do') != 'remove' and text(b, 'phone', 40):
+        phone = rows(db, 'SELECT wa_number(%s) AS n', (b['phone'],))[0]['n']
+        if not phone:
+            raise Bad('This is not a right mobile number. Write it like 0300 1234567.')
+    if b.get('do') == 'add':
+        who = number(b, 'account_id', 'Manager', 1, 2**31 - 1) if me['role'] == 'admin' and b.get('account_id') else me['id']
+        if not rows(db, "SELECT 1 FROM panel_users WHERE id = %s AND deleted_at IS NULL AND role IN ('admin', 'manager')", (who,)):
+            raise Bad('This manager does not exist.', 404)
+        if rows(db, 'SELECT count(*) AS n FROM wa_numbers')[0]['n'] >= 20:
+            raise Bad('There are already 20 numbers. Remove one first.')
+        if rows(db, "SELECT 1 FROM wa_numbers WHERE account_id = %s AND phone IS NULL", (who,)):
+            raise Bad('There is already a number that waits for its code. Finish that one first, or remove it.')
+        return {'id': rows(db, 'INSERT INTO wa_numbers (account_id, by_phone) VALUES (%s, %s) RETURNING id', (who, phone))[0]['id']}
+    n = rows(db, 'SELECT * FROM wa_numbers WHERE id = %s AND (%s OR account_id = %s) FOR UPDATE', (number(b, 'id', 'Number', 1, 2**31 - 1), me['role'] == 'admin', me['id']))
+    if not n:
+        raise Bad('This number does not exist any more.', 404)
+    if b.get('do') == 'remove':
+        db.execute('DELETE FROM wa_numbers WHERE id = %s', (n[0]['id'],)); note(db, me, 'WhatsApp number removed', '+' + n[0]['phone'] if n[0]['phone'] else 'not linked yet'); return {}
+    if b.get('do') != 'code':
+        raise Bad('Choose what to do.')
+    if n[0]['status'] in ('on', 'off'):
+        raise Bad('This number is linked already.')
+    db.execute("UPDATE wa_numbers SET status = 'new', qr = NULL, letters = NULL, error = NULL, by_phone = %s WHERE id = %s", (phone, n[0]['id'])); return {'id': n[0]['id']}
+
+
+@route(GET, 'messages', 'users.view')
+def messages(db, me, q):
+    """What was sent and what came in. Numbers that belong to nobody, and commands, are for the main office."""
+    t = {'team': team(db, me), 'user': int(q['user']) if 'user' in q else None}
+    return {'out': rows(db, f"SELECT o.id, o.at, o.kind, o.phone, o.words, CASE o.status WHEN 'sending' THEN 'waiting' ELSE o.status END AS status, o.error, o.who, o.customer_id, c.username, n.phone AS by FROM wa_out o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN wa_numbers n ON n.id = o.number_id WHERE (o.kind <> 'answer' OR %(user)s::int IS NULL AND %(team)s::int[] IS NULL) AND (o.customer_id IS NULL AND %(team)s::int[] IS NULL OR {OWN}) AND (%(user)s::int IS NULL OR o.customer_id = %(user)s) ORDER BY o.id DESC LIMIT 3000", t),
+            'in': rows(db, f"SELECT row_number() OVER (ORDER BY i.at, i.id) AS id, i.at, i.phone, i.body, i.who, i.answer, i.customer_id, c.username FROM wa_in i LEFT JOIN customers c ON c.id = i.customer_id WHERE (i.customer_id IS NULL AND %(team)s::int[] IS NULL OR {OWN}) AND (%(user)s::int IS NULL OR i.customer_id = %(user)s) ORDER BY i.at DESC LIMIT 3000", t)}
+
+
+@route(POST, 'remind', 'users.renew')
+def remind(db, me, b):
+    """Sends a reminder now. Each person gets at most one such message a day."""
+    found = names_of(db, me, ids(b))
+    if not rows(db, "SELECT 1 FROM whatsapp WHERE enabled AND EXISTS (SELECT 1 FROM wa_numbers WHERE status IN ('on', 'off'))"):
+        raise Bad('Our server does not send messages yet. The main admin can switch that on under WhatsApp, Settings, after a number is linked.')
+    sent, why = 0, {}
+    for f in found:
+        c = rows(db, "SELECT wa_off, wa_number(phone) IS NULL AS no_number, ((SELECT testing FROM whatsapp) OR wa_ours(c)) AS ours, (SELECT testing AND NOT coalesce(wa_number(c.phone) = ANY(test_phones), false) FROM whatsapp) AS tests, expires_at IS NULL AS never, expires_at <= now() AS over, current_date AS today FROM customers c WHERE id = %s", (f['id'],))[0]
+        skip = 'their profile never ends' if c['never'] else 'they are turned off' if not f['enabled'] else 'the phone number is missing or wrong' if c['no_number'] else 'they asked for no messages' if c['wa_off'] else 'they are not on our server yet' if not c['ours'] else 'WhatsApp is in test mode and their number is not on the test list' if c['tests'] else None
+        if not skip and not rows(db, 'SELECT wa_queue(%s, %s, %s, %s) AS id', (f['id'], 'ended' if c['over'] else 'soon', f"now-{f['id']}-{c['today']}", me['username']))[0]['id']:
+            skip = 'they got one today'
+        if skip:
+            why[skip] = why.get(skip, 0) + 1
+        else:
+            sent += 1
+    if sent:
+        note(db, me, 'WhatsApp reminder', summary(found) if sent == len(found) else f'{sent} users')
+    return {'count': sent, 'warning': '. '.join(f'{n} not sent, because {w}' for w, n in why.items()) or None}
+
+
 # ---- signing in ----
 
 sha = lambda t: hashlib.sha256(t.encode()).hexdigest()
@@ -1600,7 +1758,7 @@ class Handler(BaseHTTPRequestHandler):
         except Bad as e:
             self.reply(e.status, {'error': str(e)})
         except psycopg2.errors.UniqueViolation:
-            self.reply(409, {'error': 'That name or email is already in use. Choose another one.'})
+            self.reply(409, {'error': 'That name, email or WhatsApp number is already in use. Choose another one.'})
         except (psycopg2.errors.ForeignKeyViolation, psycopg2.errors.CheckViolation, psycopg2.DataError, ValueError):
             self.reply(400, {'error': 'One of the values is not valid. Nothing was saved.'})
         except (BrokenPipeError, ConnectionResetError):

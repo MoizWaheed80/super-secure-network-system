@@ -26,7 +26,7 @@ new_secret() { openssl rand -hex 16; }
 if [ ! -f /etc/superradius/config.ini ]; then
   (umask 077; printf '[db]\nadmin_password=%s\nradius_password=%s\npanel_password=%s\n[local]\nsecret=%s\n' "$(new_secret)" "$(new_secret)" "$(new_secret)" "$(new_secret)" > /etc/superradius/config.ini)
 fi
-apt-get install -y -q freeradius freeradius-postgresql freeradius-utils postgresql python3-psycopg2 cron nginx-light openssl >/dev/null
+apt-get install -y -q freeradius freeradius-postgresql freeradius-utils postgresql python3-psycopg2 cron nginx-light openssl curl xz-utils >/dev/null
 conf() { sed -n "s/^$1=//p" /etc/superradius/config.ini; }
 
 echo "2/5 Setting up the database"
@@ -76,6 +76,8 @@ cp panel.service /etc/systemd/system/superradius-panel.service
 cp nginx.conf /etc/nginx/sites-available/superradius
 rm -f /etc/nginx/sites-enabled/default; ln -sf ../sites-available/superradius /etc/nginx/sites-enabled/superradius
 nginx -t -q || fail "the web server settings did not pass the check"
+
+# The WhatsApp part is not in the public copy.
 
 echo "5/5 Starting"
 if [ -d /run/systemd/system ]; then systemctl daemon-reload; systemctl enable -q freeradius postgresql nginx superradius-panel; systemctl restart freeradius superradius-panel nginx; sleep 2; superradius status; fi
