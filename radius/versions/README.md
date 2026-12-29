@@ -2,5 +2,6 @@
 
 One page for each version. The time on a page is when the version was made. The pages were written and added here later.
 
+- [Radius version 3: a free address range, and the first real user](3.md)
 - [Radius version 2: the way from the router to our server](2.md)
 - [Radius version 1: a server that is always on](1.md)
