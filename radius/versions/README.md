@@ -2,6 +2,7 @@
 
 One page for each version. The time on a page is when the version was made. The pages were written and added here later.
 
+- [Radius version 5: moving customers without visiting homes](5.md)
 - [Radius version 4: full profiles and staff logins](4.md)
 - [Radius version 3: a free address range, and the first real user](3.md)
 - [Radius version 2: the way from the router to our server](2.md)
