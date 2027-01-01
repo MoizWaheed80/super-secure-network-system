@@ -2,6 +2,7 @@
 
 One page for each version. The time on a page is when the version was made. The pages were written and added here later.
 
+- [Radius version 7: billing types, cashier balances and more money tools](7.md)
 - [Radius version 6: all profile options and the full manager page](6.md)
 - [Radius version 5: moving customers without visiting homes](5.md)
 - [Radius version 4: full profiles and staff logins](4.md)
